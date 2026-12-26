@@ -204,3 +204,150 @@ git commit -m "blood/native: trim unused ed25519 signing table and use CommonCry
 git add blood/native/engine/libcohere.a blood/native/engine/cohere_asr.h SPEED.md
 git commit -m "blood/native: update shrunken libcohere.a and record speed, memory and size results"
 ```
+
+---
+
+## 7. Release Tail, Microphone Choice, Long Recordings & Shared Transcription API
+
+**Files changed / added (uncommitted in working tree; engine untouched):**
+- `blood/native/audio.h`, `blood/native/audio.m` *(new)* — adaptive release-tail capture (`MWTailState`), bounded `MWSampleRing` (90 s RAM cap / 40 s RAM tail + unlinked PCM16 spill file), Core Audio `inputDeviceUID` resolver/enumerator/hot-plug observer, and off-main-thread `AVAudioEngine` / fake-mic capture.
+- `blood/native/transcribe.h`, `blood/native/transcribe.m` *(new)* — overlapping-window chunk planner (`mw_plan_windows`), `TranscriptStitch` (`mw_stitch_join`), streaming WAV reader (`O(window)` RAM), dictation chunked `EV_FINAL`, shared `mw_transcribe()` C API for Meetings, and dictation-over-meeting priority preemption.
+- `blood/native/host.m` *(updated)* — delegates audio & engine implementation to `audio.m` and `transcribe.m`, adds `EV_DEVICES_CHANGED = 22` coalescing, exposes `mw_host_post_utf8` / `mw_host_arm_cancel_key` / `mw_host_rehearse_if_fake`, and runs clean shutdown on `EV_QUIT`.
+
+### 7.1 What Changed
+
+1. **Last word cut off (short adaptive release tail in `audio.m`):**
+   - `mw_record_stop()` returns immediately on the main thread (`0 ms` block): `g_meter_active` flips off and `mw_level()` drops to `0.0` at once so the recording window switches to `.Writing` immediately, while `g_cancel_partial = 1` aborts any in-flight live partial during the tail.
+   - Capture continues off the main thread on `g_audio_q` into the take's own `MWSampleRing`:
+     - Always drains the hardware buffer already in flight at release (`hw_drain_ms` queried from Core Audio `BufferFrameSize + Latency + SafetyOffset / NominalSampleRate`, clamped to `15–40 ms`, typically `~20 ms` on built-in mic; `0 ms` on quiet fake mic / `20 ms` on speaking fake mic).
+     - Evaluates incoming tail audio in `10 ms` (160-sample) slices against an adaptive quiet threshold `clamp(noise_floor * 2.5, 0.008, 0.025)` and stops early after `40 ms` continuous quiet (`MW_TAIL_QUIET_HOLD_MS`).
+     - Hard deadline timer caps the tail at **`200 ms`** (`MW_TAIL_HARD_CAP_MS`).
+   - **Added delay on key release:**
+     - **Already quiet at release** (≥ 40 ms quiet before key-up): **`~15–25 ms`** on built-in mic (one hardware buffer drain; timer fallback `drain_ms + 15 ms`, auto-extends up to `200 ms` only if speech appears inside the in-flight hardware buffer); **`~0 ms`** on quiet `MACWISPR_FAKE_MIC`.
+     - **Speaking at release** (key lifted mid-word or right on final consonant): **`~60–140 ms` typical** (finishes trailing syllable + `40 ms` quiet confirmation), **`200 ms` hard cap** under continuous speech or noise.
+   - **Safety during tail:**
+     - **Cancel (`mw_record_cancel()`):** marks take cancelled (`g_cancelled_up_to`), stops tail timer and hardware immediately, frees ring, never emits `EV_FINAL`.
+     - **New recording (`mw_record_start()`):** immediately flushes the tailing take's `MWSampleRing` into `mw_transcribe_final_ring()` (no lost take), swaps a brand-new `MWSampleRing` into `g_live_ring` (no mixed samples), and keeps the running real mic open for zero-delay restart. Ultra-short down/up taps before `g_audio_q` runs still finalize cleanly without sticking in `.Writing`.
+     - **Quit (`EV_QUIT`):** `mw_transcribe_shutdown()` + `mw_audio_shutdown()` cancel timers, stop hardware, and close unlinked temp spill descriptors cleanly.
+
+2. **Microphone choice (`audio.m`):**
+   - Reads the 1.4.0 `NSUserDefaults` key `inputDeviceUID` (empty/missing = system default) and ports `Sources/AudioInputDevices.swift` + `InputDeviceResolver`: filters to alive devices with input channels, sorts by localized case-insensitive display name, trims whitespace on saved UID, falls back to `kAudioHardwarePropertyDefaultInputDevice` when unplugged, and explicitly binds `kAudioOutputUnitProperty_CurrentDevice` so the long-lived `AVAudioEngine` never sticks to an old device.
+   - Listens to Core Audio `kAudioHardwarePropertyDevices` and `kAudioHardwarePropertyDefaultInputDevice` plus `AVAudioEngineConfigurationChangeNotification`:
+     - Emits **`EV_DEVICES_CHANGED = 22`** (coalesced in the event ring).
+     - When dormant/prepared: tears down and re-prepares the engine for the newly resolved device (only when mic permission is already granted and not under `MACWISPR_FAKE_MIC`).
+     - When recording or tailing: ports `CaptureConfigurationChange` (up to `5` restarts per session into the **same** active `MWSampleRing`; if restart fails during tail, finishes cleanly with captured audio; if during recording, posts `EV_MIC_FAILED`).
+
+3. **Long recordings & shared C transcription API (`audio.m` + `transcribe.m`):**
+   - Replaced the unbounded `realloc` PCM buffer with per-take `MWSampleRing` (`90 s` = `5.76 MB` RAM cap, `40 s` = `2.56 MB` RAM tail, older samples spilled asynchronously as `int16` PCM16 via Accelerate `vDSP` to an immediately-`unlink()`ed temp file read via `pread()`). Live partials still snapshot the trailing `30 s` directly from RAM; final transcription reads the entire recording without cutting at `30 s` (`~7.6 MB` peak audio RAM even for an hour-long recording).
+   - Windowing tuned for Cohere Nano (`CK_MAX_ENC_FRAMES = 512` ≈ 40.96 s, internal split `35 s`): **`30 s` window (`480,000` samples) / `2 s` overlap (`32,000` samples, step `28 s`)** — clips `≤ 30 s` run in a single pass with zero stitching overhead; clips `> 30 s` stream window-by-window into one reusable `1.83 MB` buffer and join via `TranscriptStitch` (case/punctuation-insensitive 1–12 word overlap dedup, Unicode alphanumeric keys).
+   - Shared C entry point `mw_transcribe()` handles either a `16 kHz` mono float buffer OR a WAV file (streaming 16/24/32-bit PCM or f32, any channels/rate, bounded `O(window)` RAM) through the exact same windowing + `TranscriptStitch` path on `g_engine_q`.
+   - **Dictation priority:** background `mw_transcribe()` jobs serialize on `g_bg_serial_mu`, yield on `g_prio_cv` (50 ms timed wait so `*cancel_flag` never stalls) whenever dictation is recording, tailing, or queued, and pass `&g_bg_preempt` to `cohere_asr_set_cancel_flag()` during each window so an active meeting window aborts within `~1.5 ms` if dictation starts/releases, then transparently retries that exact window once dictation finishes with zero lost text.
+
+### 7.2 Exact C Signatures, Event Numbers & `package.blood` Additions (for Blood / Meetings)
+
+**Required `blood/package.blood` additions:**
+- `c_sources`: add `"native/audio.m"` and `"native/transcribe.m"`
+- `frameworks`: add `"CoreAudio"` and `"AudioToolbox"`
+
+**New event number (unused in `host.m` and `main.blood`, where `1..12` are taken):**
+- `22` — `EV_DEVICES_CHANGED` (no payload text; `value = 0.0`; coalesced in the event ring). Fired when macOS input devices are added/removed or the system default input changes; Settings should re-query `mw_input_devices` and `mw_default_input_name`.
+
+**New exported C signatures (`blood/native/audio.h` & `blood/native/transcribe.h`):**
+
+```c
+// Settings: connected input devices as UTF-8 "uid\tname" lines separated by '\n', sorted by name.
+// Returns bytes written (<= cap), or 0 if none.
+int64_t mw_input_devices(uint8_t *out, uint64_t cap);
+
+// Settings: current system default input device name (UTF-8), or "System Default".
+// Returns bytes written (<= cap).
+int64_t mw_default_input_name(uint8_t *out, uint64_t cap);
+
+// Settings: saves `inputDeviceUID` in NSUserDefaults (empty = system default) and rebinds
+// the prepared or active recording engine immediately.
+void mw_set_input_device(const uint8_t *uid, uint64_t n);
+
+// Meetings / shared transcription: transcribes a 16 kHz mono float buffer (`samples != NULL`)
+// OR a WAV file (`samples == NULL`, `wav_path != NULL`) through the overlapping 30s/2s window
+// + TranscriptStitch path on the shared engine queue. Synchronous; call off the main thread.
+// Dictation always preempts and resumes this call seamlessly.
+// Returns: 0 ok, 1 invalid args / model error, 2 WAV error, 3 engine error, 4 OOM, 5 cancelled.
+typedef void (*mw_transcribe_progress_fn)(double fraction, void *ctx);
+
+int32_t mw_transcribe(
+    const float *samples,
+    size_t sample_count,
+    const char *wav_path,
+    const char *language,                 // NULL or "" -> "auto"
+    const volatile int *cancel_flag,      // optional; set non-zero to cancel (returns 5)
+    mw_transcribe_progress_fn progress,   // optional; receives [0.0 .. 1.0] per window
+    void *progress_ctx,
+    char **out_text                       // receives malloc'd UTF-8 on 0; free with mw_free_text()
+);
+
+void mw_free_text(char *text);
+```
+
+*(Existing `mw_start`, `mw_record_start`, `mw_record_stop`, `mw_record_cancel`, `mw_partial`, `mw_level`, `mw_load`, and `EV_KEY_DOWN (1)`..`EV_FRAME (12)` signatures are unchanged.)*
+
+### 7.3 What Is Verified vs. Not Verified Yet
+
+- **Verified in sandbox:**
+  - Clean `clang -O2 -Wall -Wextra -fobjc-arc -std=c23` compilation and full `-Wl,-dead_strip` link of `host.m`, `audio.m`, `transcribe.m`, `paint.m`, `update.m`, `ed25519/*.c`, and `libcohere.a` with zero warnings.
+  - Small pure-logic verification covering: `MWTailState` (already-quiet 20 ms stop, speaking early-stop at 100 ms, continuous-speech 200 ms hard cap, quiet-before-release with speech inside hw buffer), `mw_resolve_input_device` (nil/empty/whitespace/live/unplugged fallback), `mw_plan_windows` (0, 10 s, 30 s, 65 s), `mw_stitch_join` (case/punctuation-insensitive dedup), `MWSampleRing` PCM16 unlinked-file spill & exact `pread` round-trip (`max_err < 1e-4`), and `mw_transcribe` null/cancel/short-silence argument handling.
+- **Not verified yet (needs fresh session outside sandbox):**
+  - Live Metal GPU execution of `mw_transcribe()` (both float buffer and multi-minute WAV, including streaming non-16 kHz / stereo WAV resampling), long `> 30 s` dictation stitching parity, and dictation preemption timing while a meeting transcript is actively decoding on GPU.
+  - Real hardware microphone capture tail behavior (built-in mic and external USB/Bluetooth mic), live hot-plug / unplug fallback while prepared and mid-dictation, and `EV_DEVICES_CHANGED` delivery on actual device switches.
+  - `MACWISPR_FAKE_MIC` end-to-end run through the built Blood binary (`package.blood` updated with `audio.m`, `transcribe.m`, `CoreAudio`, `AudioToolbox`), including rapid cancel / re-start / quit during the release tail.
+
+### 7.4 Things to Try in the Next Session (Commands)
+
+```bash
+cd /Users/vas/Documents/lintlabs/macwispr-speed
+
+# 1. After package.blood adds native/audio.m, native/transcribe.m, CoreAudio, AudioToolbox:
+#    build MacWispr Blood.app and run the updater suite
+./blood/tools/update_test.sh
+BLOOD=/Users/vas/tools/bloodshot/.toolchain/blood-0.0.23-f3fc22cb0/bin/blood ./blood/package-mac.sh
+
+# 2. Fake-mic smoke test (verifies release tail, EV_FINAL, no real mic opened)
+MACWISPR_FAKE_MIC="$PWD/bench/clips/sample_10s_16k.wav" \
+  "dist/MacWispr Blood.app/Contents/MacOS/MacWispr Blood"
+
+# 3. Verify real-mic device listing, default name, and hot-plug EV_DEVICES_CHANGED
+#    (list devices via a quick probe without opening a mic stream):
+clang -O2 -fobjc-arc -std=c23 -Iblood/native -Iblood/native/engine \
+  -x objective-c - blood/native/host.m blood/native/audio.m blood/native/transcribe.m \
+  blood/native/paint.m blood/native/update.m blood/native/ed25519/*.c \
+  blood/native/engine/libcohere.a \
+  -framework AppKit -framework AVFoundation -framework ApplicationServices \
+  -framework AudioToolbox -framework Carbon -framework CoreAudio \
+  -framework Metal -framework Accelerate -framework Foundation \
+  -framework QuartzCore -framework Security -o .speed/probe_devices <<'EOF'
+#import <Foundation/Foundation.h>
+#include "audio.h"
+#include <stdio.h>
+int main(void) {
+    uint8_t buf[4096];
+    int64_t n = mw_default_input_name(buf, sizeof(buf) - 1);
+    buf[n] = 0; printf("Default: %s\n", buf);
+    n = mw_input_devices(buf, sizeof(buf) - 1);
+    buf[n] = 0; printf("Devices:\n%s\n", buf);
+    return 0;
+}
+EOF
+./.speed/probe_devices
+
+# 4. Manual live checks to run once built:
+#    - Dictate and release key mid-word vs after a 0.5 s pause -> confirm final word is never clipped
+#      and window/meter drop to Writing/0 immediately on release.
+#    - Press Esc during the 200 ms tail, press hotkey again during tail, and Quit during tail ->
+#      confirm no stuck Writing state, no lost first take on fast re-press, no mixed audio.
+#    - Set inputDeviceUID via defaults write (or Settings) to a USB/BT mic, unplug it while idle
+#      and while recording -> confirm fallback to system default and EV_DEVICES_CHANGED fired.
+#    - Dictate > 45 s (and > 100 s to exercise PCM16 disk spill) -> confirm full stitched transcript
+#      beyond 30 s and flat process memory.
+#    - Run mw_transcribe() on a 2–5 min WAV on a background thread (with progress callback + cancel
+#      test) while triggering a live dictation -> confirm dictation finishes immediately and the
+#      meeting transcript resumes and completes with zero dropped words.
+```

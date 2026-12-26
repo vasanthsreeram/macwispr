@@ -4,12 +4,12 @@
 // Everything that happens is queued as an event. The Blood loop sleeps in mw_wait and
 // then calls mw_next_event until it returns -1.
 #import <AVFoundation/AVFoundation.h>
-#import <Accelerate/Accelerate.h>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
-#include "cohere_asr.h"
+#include "audio.h"
 #include "paint.h"
+#include "transcribe.h"
 #include <math.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -20,10 +20,8 @@
 enum {
     EV_KEY_DOWN = 1, EV_KEY_UP = 2, EV_CANCEL = 3, EV_OPEN = 4, EV_QUIT = 5,
     EV_READY = 6, EV_LOAD_FAILED = 7, EV_PARTIAL = 8, EV_FINAL = 9, EV_FAILED = 10, EV_MIC_FAILED = 11, EV_FRAME = 12,
+    EV_DEVICES_CHANGED = 22,
 };
-
-static const NSUInteger kRate = 16000;
-static const NSUInteger kPartialWindow = 30 * kRate;
 
 @interface MWHost : NSObject
 @end
@@ -47,34 +45,8 @@ static MWEvent g_ev_ring[EV_RING_CAP];
 static uint32_t g_ev_head, g_ev_tail, g_ev_count;
 static _Atomic bool g_wake_posted;
 
-static dispatch_queue_t g_engine_q; // the C engine is not thread-safe
-static dispatch_queue_t g_audio_q;  // audio hardware start/stop never blocks the main thread
-static CohereAsrModel *g_model;     // touched only on g_engine_q
 static EventHotKeyRef g_key, g_esc;
 static uint32_t g_esc_key = kVK_Escape, g_esc_modifiers;
-
-// Audio capture state (g_pcm_* guarded by g_pcm_lock; hardware engine touched only on g_audio_q)
-static os_unfair_lock g_pcm_lock = OS_UNFAIR_LOCK_INIT;
-static float *g_pcm_buf;
-static size_t g_pcm_len, g_pcm_cap;
-static AVAudioEngine *g_audio;
-static AVAudioConverter *g_converter;
-static AVAudioPCMBuffer *g_conv_out;
-static bool g_audio_tapped;
-static dispatch_source_t g_fake_timer;
-static float *g_fake_pcm;
-static size_t g_fake_len;
-static NSString *g_fake_path;
-
-static _Atomic bool g_recording;
-static _Atomic float g_level;
-static _Atomic bool g_partial_busy;
-static _Atomic uint64_t g_take;            // a result from an older take is dropped
-static _Atomic uint64_t g_want_final_take; // cancels queued partials once key is released
-static volatile int g_cancel_partial;      // cooperative abort flag for an in-flight EV_PARTIAL
-static NSString *g_model_dir;
-static _Atomic uint64_t g_used; // counts uses of the model, for the idle timer
-static const int64_t kIdleSeconds = 180;
 
 // Cached paste key for current keyboard layout, invalidated on layout change.
 static CGKeyCode g_paste_key = kVK_ANSI_V;
@@ -97,9 +69,9 @@ static void post_utf8(uint32_t kind, const char *utf8, size_t len, double value)
         else len = 0;
     }
     os_unfair_lock_lock(&g_ev_lock);
-    if (kind == EV_FRAME && g_ev_count > 0) {
+    if ((kind == EV_FRAME || kind == EV_DEVICES_CHANGED) && g_ev_count > 0) {
         uint32_t last = (g_ev_tail + EV_RING_CAP - 1) & (EV_RING_CAP - 1);
-        if (g_ev_ring[last].kind == EV_FRAME) {
+        if (g_ev_ring[last].kind == kind) {
             os_unfair_lock_unlock(&g_ev_lock);
             free(copy);
             return;
@@ -123,10 +95,8 @@ static void post_utf8(uint32_t kind, const char *utf8, size_t len, double value)
     }
 }
 
-static void post(uint32_t kind, NSString *text, double value) {
-    if (!text || text.length == 0) { post_utf8(kind, NULL, 0, value); return; }
-    const char *s = text.UTF8String;
-    post_utf8(kind, s, s ? strlen(s) : 0, value);
+void mw_host_post_utf8(uint32_t kind, const char *utf8, size_t len, double value) {
+    post_utf8(kind, utf8, len, value);
 }
 
 // Pops one event. Returns the text length, or -1 when the queue is empty.
@@ -143,6 +113,11 @@ int64_t mw_next_event(uint32_t *kind, double *value, uint8_t *out, uint64_t cap)
     g_ev_count--;
     if (g_ev_count == 0) atomic_store(&g_wake_posted, false);
     os_unfair_lock_unlock(&g_ev_lock);
+
+    if (ev.kind == EV_QUIT) {
+        mw_transcribe_shutdown();
+        mw_audio_shutdown();
+    }
 
     *kind = ev.kind;
     *value = ev.value;
@@ -168,6 +143,18 @@ static OSStatus on_hotkey(EventHandlerCallRef next, EventRef event, void *ctx) {
     return noErr;
 }
 
+void mw_host_arm_cancel_key(bool arm) {
+    if (arm) {
+        if (!g_esc && !fake_mic()) {
+            EventHotKeyID escid = {'MWsp', 2};
+            RegisterEventHotKey(g_esc_key, g_esc_modifiers, escid, GetEventDispatcherTarget(), 0, &g_esc);
+        }
+    } else if (g_esc) {
+        UnregisterEventHotKey(g_esc);
+        g_esc = NULL;
+    }
+}
+
 static void on_input_source_changed(CFNotificationCenterRef center, void *observer, CFNotificationName name,
                                     const void *object, CFDictionaryRef info) {
     (void)center; (void)observer; (void)name; (void)object; (void)info;
@@ -176,7 +163,6 @@ static void on_input_source_changed(CFNotificationCenterRef center, void *observ
 
 extern void mw_update_start(NSMenu *menu);
 static void ensure_hud_panel(void);
-static void prepare_audio_engine_async(void);
 
 // The updater has put the new version in place.
 void mw_quit_soon(void) { post_utf8(EV_QUIT, NULL, 0, 0); }
@@ -186,14 +172,7 @@ void mw_start(void) {
     if (g_host) return;
     [NSApplication sharedApplication];
     NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
-    g_engine_q = dispatch_queue_create("macwispr.engine", DISPATCH_QUEUE_SERIAL);
-    dispatch_queue_attr_t audio_attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-    g_audio_q = dispatch_queue_create("macwispr.audio", audio_attr);
     g_host = [MWHost new];
-
-    // Pre-allocate 30 s PCM buffer so normal dictations never reallocate on the audio thread.
-    g_pcm_cap = kPartialWindow;
-    g_pcm_buf = malloc(g_pcm_cap * sizeof(float));
 
     // Cache the three menu bar SF Symbols once.
     static NSString *const names[3] = {@"mic", @"mic.fill", @"ellipsis"};
@@ -218,8 +197,9 @@ void mw_start(void) {
 
     // Pre-warm the hidden HUD panel so the first hotkey press never pays NSPanel/NSVisualEffectView setup.
     ensure_hud_panel();
-    // Pre-prepare the audio graph (never started while idle) or pre-read fake_mic WAV off the hotkey path.
-    prepare_audio_engine_async();
+    // Initialize speech engine queue and audio/device subsystem off the hotkey path.
+    mw_transcribe_init();
+    mw_audio_init();
 }
 
 // True for the released app; previews have their own settings, data and shortcut.
@@ -270,367 +250,14 @@ void mw_set_dock(uint32_t visible) {
 }
 
 // One dictation of 3.5 s without a key press.
-static void rehearse(void) {
+void mw_host_rehearse_if_fake(void) {
+    if (!fake_mic()) return;
     post_utf8(EV_KEY_DOWN, NULL, 0, 0);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ post_utf8(EV_KEY_UP, NULL, 0, 0); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ post_utf8(EV_QUIT, NULL, 0, 0); });
 }
 
-// ---- Engine -----------------------------------------------------------------
-
-// Releases private GPU buffers and repacked weights after idle minutes while keeping compiled
-// Metal pipelines and the mapped checkpoint alive (~3 ms reload on next hotkey press).
-static void free_when_idle(void) {
-    uint64_t mark = atomic_fetch_add(&g_used, 1) + 1;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kIdleSeconds * NSEC_PER_SEC), g_engine_q, ^{
-        if (mark != atomic_load(&g_used) || !g_model || atomic_load(&g_recording)) return;
-        cohere_asr_trim_idle(g_model);
-    });
-}
-
-// On g_engine_q only.
-static bool open_model(void) {
-    if (g_model) return true;
-    g_model = cohere_asr_open(g_model_dir.fileSystemRepresentation);
-    if (!g_model) return false;
-    // Build the Metal pipelines before the first dictation.
-    float *tone = malloc(kRate * sizeof(float));
-    for (NSUInteger i = 0; i < kRate; i++) tone[i] = 0.01f * sinf(i * 0.0864f);
-    CohereAsrOptions options = {"en", "clean", 1};
-    char *out = NULL;
-    cohere_asr_transcribe(g_model, tone, kRate, &options, &out);
-    cohere_asr_free_text(out);
-    free(tone);
-    return true;
-}
-
-void mw_load(const uint8_t *dir, uint64_t n) {
-    NSString *path = text_of(dir, n);
-    dispatch_async(g_engine_q, ^{
-        g_model_dir = path;
-        CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
-        if (!open_model()) { post(EV_LOAD_FAILED, @(cohere_asr_last_error()), 0); return; }
-        post(EV_READY, @(cohere_asr_backend_name(g_model)), (CFAbsoluteTimeGetCurrent() - t) * 1000);
-        free_when_idle();
-        if (fake_mic()) dispatch_async(dispatch_get_main_queue(), ^{ rehearse(); });
-    });
-}
-
-static void transcribe_buf(float *samples, size_t count, uint32_t kind, uint64_t take) {
-    dispatch_async(g_engine_q, ^{
-        // Never run a stale or superseded partial ahead of EV_FINAL!
-        if (kind == EV_PARTIAL &&
-            (take != atomic_load(&g_take) || atomic_load(&g_want_final_take) == take)) {
-            atomic_store(&g_partial_busy, false);
-            free(samples);
-            return;
-        }
-        CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
-        // The model invents a word for clips too short or too quiet to hold one.
-        float peak = 0;
-        if (count > 0) vDSP_maxmgv(samples, 1, &peak, (vDSP_Length)count);
-        NSString *text = @"";
-        NSString *error = nil;
-        if (count >= kRate / 4 && peak >= 0.0005f) {
-            CohereAsrOptions options = {"auto", "clean", 1};
-            char *out = NULL;
-            if (!open_model()) error = @(cohere_asr_last_error());
-            else {
-                if (kind == EV_PARTIAL) {
-                    g_cancel_partial = 0;
-                    if (take != atomic_load(&g_take) || atomic_load(&g_want_final_take) == take) {
-                        g_cancel_partial = 1;
-                        atomic_store(&g_partial_busy, false);
-                        free(samples);
-                        return;
-                    }
-                    cohere_asr_set_cancel_flag(g_model, &g_cancel_partial);
-                } else {
-                    cohere_asr_set_cancel_flag(g_model, NULL);
-                }
-                int trc = cohere_asr_transcribe(g_model, samples, count, &options, &out);
-                cohere_asr_set_cancel_flag(g_model, NULL);
-                if (trc == 5) {
-                    // Cooperatively cancelled in favor of EV_FINAL / cancel: drop silently.
-                    cohere_asr_free_text(out);
-                    free(samples);
-                    if (kind == EV_PARTIAL) atomic_store(&g_partial_busy, false);
-                    return;
-                }
-                if (trc != 0) error = @(cohere_asr_last_error());
-                else if (out) text = @(out) ?: @"";
-            }
-            cohere_asr_free_text(out);
-        }
-        free(samples);
-        free_when_idle();
-        if (kind == EV_PARTIAL) atomic_store(&g_partial_busy, false);
-        if (take != atomic_load(&g_take)) return;
-        if (error) { if (kind == EV_FINAL) post(EV_FAILED, error, 0); return; }
-        text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        post(kind, text, (CFAbsoluteTimeGetCurrent() - t) * 1000);
-    });
-}
-
-// ---- Microphone -------------------------------------------------------------
-
-static void hear(const float *x, size_t n) {
-    if (n == 0) return;
-    float rms = 0;
-    vDSP_rmsqv(x, 1, &rms, (vDSP_Length)n);
-    atomic_store(&g_level, rms);
-    os_unfair_lock_lock(&g_pcm_lock);
-    if (g_pcm_len + n > g_pcm_cap) {
-        size_t next = g_pcm_cap ? g_pcm_cap * 2 : kPartialWindow;
-        while (next < g_pcm_len + n) next *= 2;
-        float *grown = realloc(g_pcm_buf, next * sizeof(float));
-        if (grown) { g_pcm_buf = grown; g_pcm_cap = next; }
-    }
-    if (g_pcm_buf && g_pcm_len + n <= g_pcm_cap) {
-        memcpy(g_pcm_buf + g_pcm_len, x, n * sizeof(float));
-        g_pcm_len += n;
-    }
-    os_unfair_lock_unlock(&g_pcm_lock);
-}
-
-// Pre-loads the fake WAV on g_audio_q (cached by path) or prepares a dormant AVAudioEngine
-// so mw_record_start() never blocks the main thread or cold-builds the graph.
-static bool ensure_fake_wav_loaded(NSString *path) {
-    if (g_fake_pcm && g_fake_path && [g_fake_path isEqualToString:path]) return true;
-    NSError *error = nil;
-    AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:path] error:&error];
-    if (!file || file.processingFormat.sampleRate != kRate) return false;
-    AVAudioPCMBuffer *all = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:(AVAudioFrameCount)file.length];
-    if (![file readIntoBuffer:all error:&error] || all.frameLength == 0) return false;
-    float *copy = malloc(all.frameLength * sizeof(float));
-    if (!copy) return false;
-    memcpy(copy, all.floatChannelData[0], all.frameLength * sizeof(float));
-    free(g_fake_pcm);
-    g_fake_pcm = copy;
-    g_fake_len = all.frameLength;
-    g_fake_path = [path copy];
-    return true;
-}
-
-// On g_audio_q only. Prepares AVAudioEngine + reusable converter/buffer without starting I/O.
-static bool ensure_real_audio_prepared(void) {
-    if (!g_audio) {
-        g_audio = [AVAudioEngine new];
-        [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioEngineConfigurationChangeNotification
-                                                          object:g_audio queue:nil usingBlock:^(NSNotification *n) {
-            (void)n;
-            dispatch_async(g_audio_q, ^{
-                if (g_audio_tapped) { [g_audio.inputNode removeTapOnBus:0]; g_audio_tapped = false; }
-                g_converter = nil;
-                g_conv_out = nil;
-            });
-        }];
-    }
-    AVAudioInputNode *input = g_audio.inputNode;
-    AVAudioFormat *from = [input outputFormatForBus:0];
-    if (from.sampleRate <= 0 || from.channelCount == 0) return false;
-    if (!g_converter) {
-        AVAudioFormat *to = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:kRate channels:1 interleaved:NO];
-        g_converter = [[AVAudioConverter alloc] initFromFormat:from toFormat:to];
-        if (!g_converter) return false;
-        AVAudioFrameCount cap = (AVAudioFrameCount)ceil(4096.0 * kRate / from.sampleRate) + 128;
-        g_conv_out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:to frameCapacity:cap];
-    }
-    if (!g_audio_tapped) {
-        AVAudioConverter *conv = g_converter;
-        AVAudioPCMBuffer *outBuf = g_conv_out;
-        // Request a small tap quantum (256 frames ~= 5.3 ms @ 48 kHz) and reuse outBuf (0 allocs on audio thread).
-        [input installTapOnBus:0 bufferSize:256 format:from block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-            (void)when;
-            if (!atomic_load(&g_recording)) return;
-            outBuf.frameLength = 0;
-            __block bool given = false;
-            NSError *error = nil;
-            [conv convertToBuffer:outBuf error:&error withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount n, AVAudioConverterInputStatus *status) {
-                (void)n;
-                if (given) { *status = AVAudioConverterInputStatus_NoDataNow; return nil; }
-                given = true;
-                *status = AVAudioConverterInputStatus_HaveData;
-                return buffer;
-            }];
-            if (error || outBuf.frameLength == 0) return;
-            hear(outBuf.floatChannelData[0], outBuf.frameLength);
-        }];
-        g_audio_tapped = true;
-    }
-    [g_audio prepare];
-    return true;
-}
-
-static void prepare_audio_engine_async(void) {
-    NSString *fake = fake_mic();
-    if (fake) {
-        dispatch_async(g_audio_q, ^{ ensure_fake_wav_loaded(fake); });
-        return;
-    }
-    // Never touch the microphone hardware unless permission is already granted;
-    // prepare() stays dormant (no orange indicator, 0 idle CPU).
-    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusAuthorized) {
-        dispatch_async(g_audio_q, ^{ (void)ensure_real_audio_prepared(); });
-    }
-}
-
-static void stop_fake_timer_on_audio_q(void) {
-    if (g_fake_timer) {
-        dispatch_source_cancel(g_fake_timer);
-        g_fake_timer = nil;
-    }
-}
-
-static void start_fake_mic_on_audio_q(NSString *path, uint64_t take) {
-    stop_fake_timer_on_audio_q();
-    if (!ensure_fake_wav_loaded(path)) {
-        if (take == atomic_load(&g_take)) {
-            atomic_store(&g_recording, false);
-            post(EV_MIC_FAILED, @"unavailable", 0);
-        }
-        return;
-    }
-    const size_t chunk = kRate / 50; // 20 ms chunks
-    __block size_t at = 0;
-    // Deliver first 20 ms chunk immediately at t=0 (no lost first syllable / no 20 ms timer lag).
-    if (atomic_load(&g_recording) && take == atomic_load(&g_take) && g_fake_len > 0) {
-        size_t n = g_fake_len < chunk ? g_fake_len : chunk;
-        hear(g_fake_pcm, n);
-        at = n;
-    }
-    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, g_audio_q);
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), 20 * NSEC_PER_MSEC, 1 * NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(timer, ^{
-        if (!atomic_load(&g_recording) || take != atomic_load(&g_take) || at >= g_fake_len) {
-            stop_fake_timer_on_audio_q();
-            return;
-        }
-        size_t rem = g_fake_len - at;
-        size_t n = rem < chunk ? rem : chunk;
-        hear(g_fake_pcm + at, n);
-        at += n;
-    });
-    g_fake_timer = timer;
-    dispatch_resume(timer);
-}
-
-static void start_real_mic_on_audio_q(uint64_t take) {
-    if (!atomic_load(&g_recording) || take != atomic_load(&g_take)) return;
-    if (!ensure_real_audio_prepared()) {
-        atomic_store(&g_recording, false);
-        post(EV_MIC_FAILED, @"unavailable", 0);
-        return;
-    }
-    NSError *error = nil;
-    if (!g_audio.running && ![g_audio startAndReturnError:&error]) {
-        // Retry once after reset (handles device changes while dormant).
-        if (g_audio_tapped) { [g_audio.inputNode removeTapOnBus:0]; g_audio_tapped = false; }
-        [g_audio reset];
-        g_converter = nil; g_conv_out = nil;
-        if (!ensure_real_audio_prepared() || ![g_audio startAndReturnError:&error]) {
-            atomic_store(&g_recording, false);
-            post(EV_MIC_FAILED, @"unavailable", 0);
-        }
-    }
-}
-
-static void stop_mic_async(void) {
-    atomic_store(&g_recording, false);
-    atomic_store(&g_level, 0);
-    if (g_esc) { UnregisterEventHotKey(g_esc); g_esc = NULL; }
-    dispatch_async(g_audio_q, ^{
-        stop_fake_timer_on_audio_q();
-        if (g_audio && g_audio.running) {
-            [g_audio stop];
-            [g_converter reset];
-        }
-    });
-}
-
-void mw_record_start(void) {
-    if (atomic_exchange(&g_recording, true)) return;
-    uint64_t take = atomic_fetch_add(&g_take, 1) + 1;
-    os_unfair_lock_lock(&g_pcm_lock);
-    g_pcm_len = 0;
-    os_unfair_lock_unlock(&g_pcm_lock);
-    atomic_store(&g_level, 0);
-
-    dispatch_async(g_engine_q, ^{ if (open_model()) cohere_asr_warm(g_model); });
-
-    NSString *fake = fake_mic();
-    if (fake) {
-        dispatch_async(g_audio_q, ^{ start_fake_mic_on_audio_q(fake, take); });
-        return;
-    }
-
-    AVAuthorizationStatus auth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-    if (auth == AVAuthorizationStatusDenied || auth == AVAuthorizationStatusRestricted) {
-        atomic_store(&g_recording, false);
-        post(EV_MIC_FAILED, @"denied", 0);
-        return;
-    }
-    if (auth == AVAuthorizationStatusNotDetermined) {
-        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL ok) {
-            if (!ok) { atomic_store(&g_recording, false); post(EV_MIC_FAILED, @"denied", 0); }
-            else dispatch_async(g_audio_q, ^{ start_real_mic_on_audio_q(take); });
-        }];
-    } else {
-        dispatch_async(g_audio_q, ^{ start_real_mic_on_audio_q(take); });
-    }
-    // Escape cancels, and only while recording.
-    EventHotKeyID escid = {'MWsp', 2};
-    RegisterEventHotKey(g_esc_key, g_esc_modifiers, escid, GetEventDispatcherTarget(), 0, &g_esc);
-}
-
-void mw_record_cancel(void) {
-    atomic_fetch_add(&g_take, 1);
-    g_cancel_partial = 1;
-    stop_mic_async();
-}
-
-void mw_record_stop(void) {
-    if (!atomic_load(&g_recording)) return;
-    uint64_t take = atomic_load(&g_take);
-    atomic_store(&g_want_final_take, take);
-    g_cancel_partial = 1;
-
-    // Snapshot PCM and queue EV_FINAL BEFORE stopping audio hardware (0 main-thread block).
-    size_t count = 0;
-    float *pcm = NULL;
-    os_unfair_lock_lock(&g_pcm_lock);
-    count = g_pcm_len;
-    if (count > 0 && g_pcm_buf) {
-        pcm = malloc(count * sizeof(float));
-        if (pcm) memcpy(pcm, g_pcm_buf, count * sizeof(float));
-        else count = 0;
-    }
-    os_unfair_lock_unlock(&g_pcm_lock);
-
-    stop_mic_async();
-    transcribe_buf(pcm, count, EV_FINAL, take);
-}
-
-// Words so far, for the indicator. Skipped while the last request is running.
-void mw_partial(void) {
-    if (!atomic_load(&g_recording) || atomic_exchange(&g_partial_busy, true)) return;
-    uint64_t take = atomic_load(&g_take);
-    size_t count = 0;
-    float *pcm = NULL;
-    os_unfair_lock_lock(&g_pcm_lock);
-    count = g_pcm_len < kPartialWindow ? g_pcm_len : kPartialWindow;
-    if (count > 0 && g_pcm_buf) {
-        size_t start = g_pcm_len - count;
-        pcm = malloc(count * sizeof(float));
-        if (pcm) memcpy(pcm, g_pcm_buf + start, count * sizeof(float));
-        else count = 0;
-    }
-    os_unfair_lock_unlock(&g_pcm_lock);
-    if (count == 0) { atomic_store(&g_partial_busy, false); return; }
-    transcribe_buf(pcm, count, EV_PARTIAL, take);
-}
-
-double mw_level(void) { return atomic_load(&g_level); }
+// Audio capture, device management, and speech engine live in audio.m and transcribe.m.
 
 // ---- Clipboard and permissions ------------------------------------------------
 
