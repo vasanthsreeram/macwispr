@@ -5,6 +5,8 @@
 #include "paint.h"
 #include "ui.h"
 
+extern void mw_sound(const uint8_t *name, uint64_t n, double volume); // host.m
+
 static NSString *text_of(const uint8_t *p, uint64_t n) { return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @""; }
 
 static int64_t give(NSString *s, uint8_t *out, uint64_t cap) {
@@ -108,7 +110,36 @@ uint32_t mw_muted(void) {
     return AudioObjectHasProperty(d, &a) && AudioObjectGetPropertyData(d, &a, 0, NULL, &size, &volume) == noErr && volume < 0.01;
 }
 
+uint32_t mw_at_login(void) {
+    NSAppleEventDescriptor *e = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    return e.eventID == kAEOpenApplication && [e paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
+}
+
 int64_t mw_version(uint8_t *out, uint64_t cap) { return give([NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"dev", out, cap); }
+
+void mw_sound_after(const uint8_t *name, uint64_t n, double volume, double seconds) {
+    NSData *d = [NSData dataWithBytes:name length:n];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ mw_sound(d.bytes, d.length, volume); });
+}
+
+// ---- Saved test recordings -----------------------------------------------------------------------
+
+uint32_t mw_captures(const uint8_t *dir, uint64_t n) {
+    return (uint32_t)[NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:text_of(dir, n)] includingPropertiesForKeys:nil
+                                                                    options:NSDirectoryEnumerationSkipsHiddenFiles error:nil].count;
+}
+
+void mw_captures_open(const uint8_t *dir, uint64_t n) {
+    NSURL *u = [NSURL fileURLWithPath:text_of(dir, n)];
+    [NSFileManager.defaultManager createDirectoryAtURL:u withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSWorkspace.sharedWorkspace openURL:u];
+}
+
+void mw_captures_clear(const uint8_t *dir, uint64_t n) {
+    NSURL *u = [NSURL fileURLWithPath:text_of(dir, n)];
+    if (![u.lastPathComponent isEqual:@"dev-captures"]) return; // nothing else is ever emptied
+    for (NSURL *f in [NSFileManager.defaultManager contentsOfDirectoryAtURL:u includingPropertiesForKeys:nil options:0 error:nil]) [NSFileManager.defaultManager removeItemAtURL:f error:nil];
+}
 
 // ---- Accessibility --------------------------------------------------------------------------------
 

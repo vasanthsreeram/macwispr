@@ -5,19 +5,95 @@ pub struct Page {}
 
 pub fn new() -> Page { Page {} }
 
-pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
+const PLAY: u32 = 1000
+const VOLUME: u32 = 1001
+const ALL: u32 = 1002
+const RECHECK: u32 = 1003
+/// Four pop-ups and their play buttons.
+const PICK: u32 = 1010
+const HEAR: u32 = 1020
 
-pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
-    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
-    24.0 + macwispr.ui.header("speaker.wave.2.fill", "Sound", "Chimes when recording starts, stops, and finishes.", x, 24.0) + 24.0
+const CHIMES: [str; 15] = ["None", "Basso", "Blow", "Bottle", "Frog", "Funk", "Glass", "Hero", "Morse", "Ping", "Pop", "Purr", "Sosumi", "Submarine", "Tink"]
+const TITLES: [str; 4] = ["Start", "Stop", "Done", "Error"]
+const NAMES: [str; 4] = ["feedbackSoundStart", "feedbackSoundStop", "feedbackSoundSuccess", "feedbackSoundFailure"]
+
+pub fn opened(mut _p: Page, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } { a.muted = macwispr.host.Host.muted() == 1 }
+
+priv fn chime(s: macwispr.settings.Settings, i: u64) -> str { match i { 0 => s.start.clone(), 1 => s.stop.clone(), 2 => s.done.clone(), _ => s.error.clone() } }
+
+pub fn draw(mut _p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    let s = macwispr.form.new(f, 80.0)
+    let _ = macwispr.ui.header("speaker.wave.2.fill", "Sound", "Chimes when recording starts, stops, and finishes.", s.x + 10.0, 22.0)
+    s.section("")
+    s.toggle(PLAY, "Play feedback sounds", "", a.settings.sounds)
+    if a.settings.sounds {
+        if a.muted {
+            let mid = s.row(32.0)
+            macwispr.ui.symbol("speaker.slash.fill", s.x + 17.0, mid, 10.0, 0, macwispr.paint.ORANGE)
+            let _ = macwispr.ui.text_mid("Mac sound is muted (or volume is zero). Unmute to hear chimes.", s.x + 30.0, mid, 10.0, 0, macwispr.paint.ORANGE)
+        }
+        let mid = s.row(66.0)
+        let _ = macwispr.ui.text_mid("Volume", s.x + 10.0, mid - 14.0, 13.0, 0, macwispr.paint.PRIMARY)
+        macwispr.ui.text_right("${(a.settings.volume * 100.0 + 0.5).to_u64()}%", s.right(), mid - 14.0, 13.0, macwispr.paint.TABULAR, macwispr.paint.SECONDARY)
+        macwispr.ui.symbol("speaker.fill", s.x + 17.0, mid + 13.0, 12.0, 0, macwispr.paint.TERTIARY)
+        macwispr.ui.Ui.slider(VOLUME, s.x + 30.0, mid + 13.0, s.w - 66.0, a.settings.volume, 0.0, 1.0, 0.05, std.bytes.of_str("Volume of the chimes"))
+        macwispr.ui.symbol("speaker.wave.3.fill", s.right() - 9.0, mid + 13.0, 12.0, 0, macwispr.paint.TERTIARY)
+        for i in 0..4u64 {
+            let mid = s.titled(TITLES[i], "", 0.0)
+            let now = chime(a.settings, i)
+            let at: u32 = 0
+            for k in 0..15u64 { if CHIMES[k] == now { at = k.to_u32() } }
+            macwispr.ui.Ui.popup(PICK + i.to_u32(), s.right() - 24.0, mid, 130.0, 0.0, std.bytes.of_str(menu()), at, std.bytes.of_str("${TITLES[i]} chime"), macwispr.ui.RIGHT)
+            macwispr.ui.Ui.button(HEAR + i.to_u32(), s.right(), mid, 18.0, std.bytes.of_str("play.fill"), std.bytes.of_str("Preview the ${TITLES[i]} chime"),
+                macwispr.ui.SYMBOL + macwispr.ui.RIGHT + (if at == 0 { macwispr.ui.DISABLED } else { 0 }))
+        }
+        let mid = s.row(40.0)
+        macwispr.ui.Ui.button(ALL, s.x + 10.0, mid, 0.0, std.bytes.of_str("Preview all"), std.bytes.of_str("Preview all"), 0)
+        let _ = s.button(RECHECK, "Recheck mute", s.right(), mid, macwispr.ui.LINK + macwispr.ui.SMALL)
+    }
+    s.end("")
+    s.y
 }
 
-pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+priv fn menu() -> str {
+    let s = "None"
+    for i in 1..15u64 { s.push("\n"); s.push(CHIMES[i]) }
+    s
+}
 
-pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+priv fn hear(s: macwispr.settings.Settings, i: u64, after: f64) needs { macwispr.host.Host } {
+    let name = chime(s, i)
+    if name != "None" { macwispr.host.Host.sound_after(std.bytes.of_str(name), s.volume * 0.55, after) }
+}
+
+pub fn on_hit(mut _p: Page, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    a.muted = macwispr.host.Host.muted() == 1
+    if id == ALL { for i in 0..3u64 { hear(a.settings, i, i.to_f64() * 0.45) } }
+    if id >= HEAR && id < HEAR + 4 { hear(a.settings, (id - HEAR).to_u64(), 0.0) }
+}
+
+pub fn on_value(mut _p: Page, mut a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id == PLAY {
+        a.settings.sounds = value == "1"
+        macwispr.settings.save_switch("soundFeedbackEnabled", a.settings.sounds)
+    }
+    if id == VOLUME {
+        let v = ((std.num.parse_f64(value) ?? 0.45) * 20.0 + 0.5).floor() / 20.0
+        if v == a.settings.volume { return }
+        a.settings.volume = v
+        macwispr.settings.save_number("feedbackSoundVolume", v)
+    }
+    if id >= PICK && id < PICK + 4 {
+        let i = (id - PICK).to_u64()
+        let k = std.num.parse_u64(value) ?? 0
+        if k >= 15 { return }
+        let name = CHIMES[k].clone()
+        macwispr.settings.save_text(NAMES[i], name)
+        match i { 0 => a.settings.start = name, 1 => a.settings.stop = name, 2 => a.settings.done = name, _ => a.settings.error = name }
+        // 1.4 lets you hear what you picked with the button beside it, not by itself.
+    }
+}
 
 pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
 pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
 pub fn tick(mut _p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } { false }

@@ -25,6 +25,8 @@ namespace macwispr.app
     /// Take the saved shortcuts into use.
     Shortcuts
     AskMicrophone
+    ListMics
+    CopyProblem
     /// The user pressed a button to turn on Accessibility, or to repair the shortcut.
     Repair
     FetchModel
@@ -53,6 +55,8 @@ pub struct App {
     pub accessibility: bool = false
     pub shortcut: bool = false
     pub muted: bool = false
+    /// The next keys are a new shortcut, not a dictation.
+    pub capturing: bool = false
     pub mics: Vec<Mic> = []
     pub default_mic: str = "System Default"
     pub version: str = ""
@@ -90,6 +94,14 @@ pub fn App.status(a: App) -> (bool, str) {
 pub fn App.mic_name(a: App) -> str {
     for m in a.mics { if m.uid == a.settings.mic { return m.name.clone() } }
     "System Default"
+}
+
+/// The recording window: "island", "classic", "mini" or "none".
+pub fn App.set_window(mut a: App, style: str) needs { macwispr.host.Host } {
+    a.settings.window = style.clone()
+    macwispr.settings.save_text("recordingWindowStyle", style)
+    // The older switch, which 1.4 still writes.
+    macwispr.settings.save_switch("listeningHUDEnabled", style != "none")
 }
 
 /// The microphone menu: one line per item, and which one is chosen.

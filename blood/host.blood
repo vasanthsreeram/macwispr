@@ -41,6 +41,8 @@ pub extern service Host {
     fn banner_show(surface: u32, w: f64, h: f64, say: [u8]) = "mw_banner_show"
     fn banner_hide() = "mw_banner_hide"
     fn open_url(url: [u8]) = "mw_open_url"
+    /// macOS started the app at login, not the user.
+    fn at_login() -> u32 = "mw_at_login"
     fn version(mut out: [u8]) -> i64 = "mw_version"
     fn about_system(mut out: [u8]) -> i64 = "mw_about_system"
     fn clock() -> f64 = "mw_clock"
@@ -54,6 +56,11 @@ pub extern service Host {
     /// "uid\tname" a line.
     fn mics(mut out: [u8]) -> i64 = "mw_mics"
     fn default_mic(mut out: [u8]) -> i64 = "mw_default_mic"
+    fn sound_after(name: [u8], volume: f64, seconds: f64) = "mw_sound_after"
+    /// The folder of saved test recordings: how many there are, showing it in the Finder, emptying it.
+    fn captures(dir: [u8]) -> u32 = "mw_captures"
+    fn captures_open(dir: [u8]) = "mw_captures_open"
+    fn captures_clear(dir: [u8]) = "mw_captures_clear"
     fn muted() -> u32 = "mw_muted"
 
     // The speech model on disk (native/model.m).

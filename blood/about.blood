@@ -5,19 +5,66 @@ pub struct Page {}
 
 pub fn new() -> Page { Page {} }
 
+const UPDATES: u32 = 1000
+const WEBSITE: u32 = 1001
+const GITHUB: u32 = 1002
+const RELEASES: u32 = 1003
+
 pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
 
-pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
-    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
-    24.0 + macwispr.ui.header("info.circle.fill", "About", "Private voice dictation for your Mac", x, 24.0) + 24.0
+pub fn draw(mut _p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    let c = f.w / 2.0
+    macwispr.paint.Paint.brand(macwispr.paint.LOGO, c - 48.0, 56.0, 96.0, 96.0, 1.0, 1.0)
+    macwispr.ui.text_center("MacWispr", c, 164.0, 26.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    macwispr.ui.text_center("Private voice dictation for your Mac", c, 199.0, 13.0, 0, macwispr.paint.SECONDARY)
+    macwispr.ui.text_center("Version ${a.version}", c, 221.0, 10.0, 0, macwispr.paint.TERTIARY)
+    let t = std.bytes.of_str("Check for Updates…")
+    macwispr.ui.Ui.button(UPDATES, c - macwispr.ui.Ui.button_width(t, macwispr.ui.LARGE) / 2.0, 264.0, 0.0, t, t, macwispr.ui.LARGE)
+
+    let w = std.f64.min(420.0, f.w - 64.0)
+    let x = c - w / 2.0
+    let first = "Speech recognition by Cohere Transcribe 2 Nano, on mlx-asm. Your voice never leaves this Mac."
+    let second = "Hold or toggle ${macwispr.settings.spoken(a.settings.dictation)}. Change it in Configuration."
+    let h1 = 42.0 + macwispr.ui.para_height(first, w - 64.0, 12.0, 0)
+    let h2 = 42.0 + macwispr.ui.para_height(second, w - 64.0, 12.0, 0)
+    macwispr.ui.card(x, 303.0, w, h1 + h2)
+    fact("lock.shield", "On-device", first, x, 303.0, w)
+    macwispr.ui.line(x + 44.0, 303.0 + h1, w - 44.0)
+    fact("keyboard", "Shortcut", second, x, 303.0 + h1, w)
+
+    let y = 303.0 + h1 + h2 + 24.0
+    let names: [str; 3] = ["Website", "GitHub", "Releases"]
+    let all: f64 = 64.0 + 2.0 * macwispr.ui.width("·", 12.0, 0)
+    for n in names { all += macwispr.ui.width(n, 12.0, 0) }
+    let at = c - all / 2.0
+    for i in 0..3u64 {
+        let wide = macwispr.ui.text(names[i], at, y, 12.0, 0, macwispr.paint.LINK)
+        macwispr.paint.Paint.hit(WEBSITE + i.to_u32(), at - 4.0, y - 3.0, wide + 8.0, 21.0, std.bytes.of_str(names[i]))
+        at += wide + 16.0
+        if i < 2 { at += macwispr.ui.text("·", at, y, 12.0, 0, macwispr.paint.TERTIARY) + 16.0 }
+    }
+    macwispr.ui.text_center("MIT License · Open source", c, y + 39.0, 10.0, 0, macwispr.paint.TERTIARY)
+    y + 84.0
 }
 
-pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+priv fn fact(icon: str, title: str, text: str, x: f64, y: f64, w: f64) needs { macwispr.paint.Paint } {
+    macwispr.ui.symbol(icon, x + 26.0, y + 20.0, 15.0, 0, macwispr.paint.SECONDARY)
+    let _ = macwispr.ui.text(title, x + 48.0, y + 12.0, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.para(text, x + 48.0, y + 30.0, w - 64.0, 12.0, 0, macwispr.paint.SECONDARY)
+}
+
+pub fn on_hit(mut _p: Page, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    let url = match id {
+        1000 => { a.want(.CheckUpdates); return }
+        1001 => "https://vasanthsreeram.github.io/macwispr/"
+        1002 => "https://github.com/vasanthsreeram/macwispr"
+        1003 => "https://github.com/vasanthsreeram/macwispr/releases"
+        _ => return
+    }
+    macwispr.host.Host.open_url(std.bytes.of_str(url))
+}
 
 pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
 pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
 pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
 pub fn tick(mut _p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } { false }

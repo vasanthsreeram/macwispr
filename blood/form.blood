@@ -1,0 +1,80 @@
+/// Settings in sections, as in System Settings: a title, a box with rows, and a line under it.
+///
+///     let s = macwispr.form.new(f, 20.0)
+///     s.section("Shortcuts")
+///     s.toggle(ID, "Live draft", "Show words as you speak", true)
+///     s.end("What the line under the box says")
+namespace macwispr.form
+
+pub struct Form {
+    pub x: f64
+    pub w: f64
+    pub y: f64
+    top: f64 = 0.0
+    rows: u64 = 0
+}
+
+pub fn new(f: macwispr.ui.Frame, y: f64) -> Form {
+    let (x, w) = macwispr.ui.column(f, 680.0, 20.0)
+    Form { x: x, w: w, y: y }
+}
+
+/// Where the box of this section begins.
+pub fn Form.start(s: Form) -> f64 { s.top }
+
+/// The right edge of what stands in the rows.
+pub fn Form.right(s: Form) -> f64 { s.x + s.w - 10.0 }
+
+pub fn Form.section(mut s: Form, title: str) needs { macwispr.paint.Paint } {
+    if !title.is_empty() {
+        let _ = macwispr.ui.text_mid(title, s.x + 10.0, s.y + 8.0, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+        s.y += 25.0
+    }
+    s.top = s.y
+    s.rows = 0
+}
+
+/// Room for one row. Returns its middle.
+pub fn Form.row(mut s: Form, h: f64) -> f64 needs { macwispr.paint.Paint } {
+    if s.rows > 0 { macwispr.paint.Paint.fill(s.x + 10.0, s.y, s.w - 20.0, 1.0, 0.0, 0.0, macwispr.paint.PRIMARY, 0.06) }
+    s.rows += 1
+    s.y += h
+    s.y - h / 2.0
+}
+
+/// A row with a title and, under it, a quieter line; `about` may be empty. `beside` is what the control on the right needs.
+pub fn Form.titled(mut s: Form, title: str, about: str, beside: f64) -> f64 needs { macwispr.paint.Paint } {
+    if about.is_empty() {
+        let mid = s.row(36.0)
+        let _ = macwispr.ui.text_mid(title, s.x + 10.0, mid, 13.0, 0, macwispr.paint.PRIMARY)
+        return mid
+    }
+    let h = macwispr.ui.para_height(about, s.w - 32.0 - beside, 10.0, 0)
+    let mid = s.row(38.0 + h)
+    let top = mid - (18.0 + h) / 2.0
+    let _ = macwispr.ui.text(title, s.x + 10.0, top, 13.0, 0, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.para(about, s.x + 10.0, top + 18.0, s.w - 32.0 - beside, 10.0, 0, macwispr.paint.SECONDARY)
+    mid
+}
+
+pub fn Form.toggle(mut s: Form, id: u32, title: str, about: str, on: bool) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
+    let mid = s.titled(title, about, 40.0)
+    macwispr.ui.Ui.toggle(id, s.right(), mid, if on { 1 } else { 0 }, std.bytes.of_str(title), macwispr.ui.SMALL + macwispr.ui.RIGHT)
+}
+
+/// Buttons from right to left. Returns the left edge of this one.
+pub fn Form.button(s: Form, id: u32, title: str, right: f64, mid: f64, kind: u32) -> f64 needs { macwispr.ui.Ui } {
+    let t = std.bytes.of_str(title)
+    macwispr.ui.Ui.button(id, right, mid, 0.0, t, t, kind + macwispr.ui.RIGHT)
+    right - macwispr.ui.Ui.button_width(t, kind) - 8.0
+}
+
+/// Closes the box; `note` is the line under it.
+pub fn Form.end(mut s: Form, note: str) needs { macwispr.paint.Paint } {
+    macwispr.ui.form(s.x, s.top, s.w, s.y - s.top)
+    if note.is_empty() { s.y += 26.0; return }
+    if macwispr.ui.width(note, 10.0, 0) <= s.w - 20.0 {
+        macwispr.ui.text_right(note, s.right(), s.y + 16.5, 10.0, 0, macwispr.paint.SECONDARY)
+        s.y += 53.0
+    } else { s.y += 10.0 + macwispr.ui.para(note, s.x + 10.0, s.y + 10.0, s.w - 20.0, 10.0, 0, macwispr.paint.SECONDARY) + 30.0 }
+}

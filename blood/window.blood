@@ -47,6 +47,7 @@ pub fn show(mut w: Window, mut a: macwispr.app.App, pane: macwispr.app.Pane) nee
 }
 
 pub fn go(mut w: Window, mut a: macwispr.app.App, pane: macwispr.app.Pane) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if a.capturing { a.capturing = false; macwispr.ui.Ui.keys_listen(0) }
     w.pane = pane
     w.hover = 0
     w.down = false

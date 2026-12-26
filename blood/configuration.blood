@@ -1,23 +1,306 @@
-/// Configuration: model, shortcuts, microphone, permissions and general settings.
+/// Configuration: the speech model, shortcuts, microphone, permissions and general settings.
 namespace macwispr.configuration
 
-pub struct Page {}
+@derive(Copy, Eq) enum Keys { None, Dictation, Cancel }
+
+pub struct Page {
+    /// Which shortcut waits for a key press.
+    keys: Keys = .None
+    /// "Need ⌘/⌥/⌃" is shown until then.
+    refused: f64 = 0.0
+    history: u64 = 0
+    captures: u32 = 0
+}
 
 pub fn new() -> Page { Page {} }
 
-pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
+const FETCH: u32 = 1000
+const PAUSE: u32 = 1001
+const RETRY: u32 = 1002
+const DETAILS: u32 = 1003
+const MODE: u32 = 1010
+const KEY: u32 = 1011
+const KEY_RESET: u32 = 1012
+const CANCEL: u32 = 1013
+const CANCEL_RESET: u32 = 1014
+const MIC: u32 = 1020
+const MIC_REFRESH: u32 = 1021
+const ACCESS: u32 = 1022
+const REPAIR: u32 = 1023
+const CHECKLIST: u32 = 1024
+const INSERT: u32 = 1030
+const RESTORE: u32 = 1031
+const CAPITAL: u32 = 1032
+const WPM: u32 = 1033
+const USAGE: u32 = 1040
+const WHAT: u32 = 1041
+const BOARD: u32 = 1042
+const AGAIN: u32 = 1050
+const CLEAR: u32 = 1051
+const CLEAR_YES: u32 = 1052
+const CAPTURE: u32 = 1060
+const FOLDER: u32 = 1061
+const CAPTURES_CLEAR: u32 = 1062
+const CAPTURES_YES: u32 = 1063
 
-pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
-    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
-    24.0 + macwispr.ui.header("gearshape.fill", "Configuration", "Speech model, shortcuts, microphone, and permissions.", x, 24.0) + 24.0
+/// 1.4's names for them are the saved values.
+const INSERTIONS: [str; 3] = ["Copy to Clipboard", "Type into Active App", "Both"]
+
+pub fn opened(mut p: Page, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    p.keys = .None
+    count(mut p, a)
 }
 
-pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+priv fn count(mut p: Page, a: macwispr.app.App) needs { macwispr.host.Host, std.sys.Fs } {
+    let file = try { std.sys.Fs.read_text(a.history_path())? } catch { _ => "" }
+    p.history = macwispr.history.parse(file).len()
+    p.captures = macwispr.host.Host.captures(std.bytes.of_str(captures(a)))
+}
 
-pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+priv fn captures(a: macwispr.app.App) -> str { "${a.folder}/dev-captures" }
 
-pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+pub fn draw(mut p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    let s = macwispr.form.new(f, 86.0)
+    let _ = macwispr.ui.header("gearshape.fill", "Configuration", "Speech model, shortcuts, microphone, and permissions.", s.x + 10.0, 22.0)
+
+    s.section("Speech model")
+    model(mut s, a)
+    s.end("Models run on this Mac. Your voice never leaves it.")
+
+    s.section("Shortcuts")
+    let mid = s.row(40.0)
+    let _ = macwispr.ui.text_mid("Dictation mode", s.x + 10.0, mid, 13.0, 0, macwispr.paint.PRIMARY)
+    macwispr.ui.Ui.segments(MODE, s.right(), mid, 236.0, std.bytes.of_str("Hold\nToggle"), if a.settings.toggle { 1 } else { 0 }, std.bytes.of_str("Dictation mode"), macwispr.ui.RIGHT)
+    let how = if a.settings.toggle { "Starts and stops recording" } else { "Hold to record, release when done" }
+    shortcut(mut s, f, "Dictation", how, a.settings.dictation, p.keys == .Dictation, p.refused > 0.0, KEY, KEY_RESET)
+    shortcut(mut s, f, "Cancel Recording", "Discards the active recording", a.settings.cancel, p.keys == .Cancel, false, CANCEL, CANCEL_RESET)
+    s.end(if a.settings.toggle { "Press the dictation hotkey once to begin; press again to stop and transcribe. Click a shortcut to change it." }
+        else { "Hold the dictation hotkey while speaking; release to transcribe. Click a shortcut to change it." })
+
+    s.section("Microphone")
+    let mid = s.titled("Input device", "", 0.0)
+    let (items, chosen) = a.mic_menu()
+    macwispr.ui.Ui.popup(MIC, s.right(), mid, 230.0, 0.0, std.bytes.of_str(items), chosen, std.bytes.of_str("Input device"), macwispr.ui.RIGHT)
+    let note = if a.settings.mic.is_empty() { "Following macOS: ${a.default_mic}" } else { "Applies on the next dictation." }
+    under(mut s, note, "Refresh", MIC_REFRESH)
+
+    s.section("Permissions")
+    permission(mut s, "Accessibility", a.accessibility, "Granted", "Grant Access", ACCESS)
+    permission(mut s, "Global hotkey", a.shortcut, "Active", "Repair Hotkey", REPAIR)
+    under(mut s, "Needed for the shortcut and for typing into other apps. After an update, re-enable MacWispr in Privacy & Security → Accessibility.", "Setup checklist", CHECKLIST)
+
+    s.section("Text")
+    let mid = s.titled("Insert text by", "", 0.0)
+    let at: u32 = 2
+    for i in 0..3u64 { if INSERTIONS[i] == a.settings.insertion { at = i.to_u32() } }
+    macwispr.ui.Ui.popup(INSERT, s.right(), mid, 180.0, 0.0, std.bytes.of_str("Copy to Clipboard\nType into Active App\nBoth"), at, std.bytes.of_str("Insert text by"), macwispr.ui.RIGHT)
+    if at == 2 {
+        s.toggle(RESTORE, "Restore previous clipboard after paste", "Off keeps the transcript on the clipboard so you can paste it again.", a.settings.restore)
+    }
+    s.toggle(CAPITAL, "Capitalize first letter", "", a.settings.capitalize)
+    let mid = s.titled("Your typing speed", "Used to estimate time saved", 240.0)
+    macwispr.ui.text_right("${a.settings.wpm.to_u64()} WPM", s.right(), mid, 13.0, macwispr.paint.TABULAR, macwispr.paint.SECONDARY)
+    macwispr.ui.Ui.slider(WPM, s.right() - 236.0, mid, 160.0, a.settings.wpm, 20.0, 200.0, 5.0, std.bytes.of_str("Your typing speed in words a minute"))
+    s.end("")
+
+    s.section("Privacy")
+    s.toggle(USAGE, "Share anonymous usage data", "Never includes your words or audio", a.settings.share_usage)
+    let mid = s.row(36.0)
+    let t = std.bytes.of_str("What we collect…")
+    macwispr.ui.Ui.button(WHAT, s.x + 10.0, mid, 0.0, t, t, macwispr.ui.LINK)
+    s.toggle(BOARD, "Appear on public leaderboard", if a.settings.leaderboard { "Shares word and dictation counts only, never your words or audio" } else { "Off. Shares counts only, never your words or audio" }, a.settings.leaderboard)
+    s.end("")
+
+    s.section("Advanced")
+    let still = a.busy || a.model == .Loading || a.model is .Fetching { .. }
+    let mid = s.titled("Speech model", "", 0.0)
+    let _ = s.button(AGAIN, "Re-download", s.right(), mid, if still { macwispr.ui.DISABLED } else { 0 })
+    let mid = s.titled("History", "", 0.0)
+    let _ = s.button(CLEAR, "Clear All…", s.right(), mid, macwispr.ui.RED + (if p.history == 0 { macwispr.ui.DISABLED } else { 0 }))
+    s.end("")
+
+    s.section("Developer")
+    s.toggle(CAPTURE, "Save audio + text locally", "Writes WAV audio and transcripts to this Mac for debugging. Never uploaded", a.settings.captures)
+    let mid = s.titled("Saved captures", "", 0.0)
+    let at = s.button(CAPTURES_CLEAR, "Clear…", s.right(), mid, macwispr.ui.RED + (if p.captures == 0 { macwispr.ui.DISABLED } else { 0 }))
+    let at = s.button(FOLDER, "Open Folder", at, mid, 0)
+    macwispr.ui.text_right("${p.captures}", at - 4.0, mid, 13.0, macwispr.paint.TABULAR, macwispr.paint.SECONDARY)
+    s.end("")
+    s.y
+}
+
+/// The speech model and how it is doing. There is one, so nothing has to be chosen.
+priv fn model(mut s: macwispr.form.Form, a: macwispr.app.App) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
+    let about = "Most accurate and fastest. 14 languages, including Chinese, Japanese, Korean and Arabic."
+    let w = s.w - 42.0 - 170.0
+    let h = macwispr.ui.para_height(about, w, 10.0, 0)
+    let part: Option<f64> = match a.model { .Fetching { part } | .Paused { part } => .Some(part), _ => .None }
+    let row = 44.0 + h + (if part.is_some() { 18.0 } else { 0.0 })
+    let mid = s.row(row)
+    let top = mid - row / 2.0
+    let line = top + 22.0 + h / 2.0
+    let ready = a.model == .Ready
+    macwispr.ui.symbol(if ready { "checkmark.circle.fill" } else { "circle" }, s.x + 19.0, line, 16.0, 0, if ready { macwispr.paint.ACCENT } else { macwispr.paint.TERTIARY })
+    let _ = macwispr.ui.text("Cohere Nano", s.x + 42.0, top + 13.0, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.para(about, s.x + 42.0, top + 31.0, w, 10.0, 0, macwispr.paint.SECONDARY)
+    let right = s.right()
+    match a.model {
+        .Ready => { let t = 13.0 + macwispr.ui.width("In use", 12.0, macwispr.paint.MEDIUM); let _ = macwispr.ui.dot(true, "In use", right - t, line, false) }
+        .Loading => macwispr.ui.text_right("Getting ready…", right, line, 12.0, 0, macwispr.paint.SECONDARY)
+        .Fetching { part } => {
+            let at = s.button(PAUSE, "Cancel", right, line, 0)
+            macwispr.ui.text_right("${(part * 100.0).to_u64()}%", at, line, 12.0, macwispr.paint.TABULAR, macwispr.paint.SECONDARY)
+        }
+        .Paused { part } => {
+            let at = s.button(FETCH, "Continue", right, line, 0)
+            macwispr.ui.text_right("Stopped at ${(part * 100.0).to_u64()}%", at, line, 12.0, macwispr.paint.TABULAR, macwispr.paint.SECONDARY)
+        }
+        .Missing => { let at = s.button(FETCH, "Download", right, line, 0); macwispr.ui.text_right("473 MB", at, line, 12.0, 0, macwispr.paint.SECONDARY) }
+        .Broken => { let _ = s.button(RETRY, "Try Again", right, line, 0) }
+    }
+    if part is .Some(x) { macwispr.ui.progress(s.x + 42.0, top + 42.0 + h, s.w - 52.0, x) }
+    if a.model == .Broken && a.problem is .Some(n) {
+        let text = "${n.title}. ${n.message}"
+        let h = macwispr.ui.para_height(text, s.w - 160.0, 10.0, 0)
+        let mid = s.row(22.0 + h)
+        macwispr.ui.symbol(n.symbol, s.x + 19.0, mid, 13.0, 0, macwispr.paint.EMBER)
+        let _ = macwispr.ui.para(text, s.x + 42.0, mid - h / 2.0, s.w - 160.0, 10.0, 0, macwispr.paint.SECONDARY)
+        if !n.details.is_empty() { let _ = s.button(DETAILS, "Copy Details", s.right(), mid, macwispr.ui.SMALL) }
+    }
+}
+
+/// The line under a box with a link at its end.
+priv fn under(mut s: macwispr.form.Form, note: str, link: str, id: u32) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
+    macwispr.ui.form(s.x, s.start(), s.w, s.y - s.start())
+    let t = std.bytes.of_str(link)
+    let wide = macwispr.ui.Ui.button_width(t, macwispr.ui.LINK + macwispr.ui.SMALL)
+    let h = macwispr.ui.para(note, s.x, s.y + 10.0, s.w - wide - 24.0, 10.0, 0, macwispr.paint.SECONDARY)
+    macwispr.ui.Ui.button(id, s.right(), s.y + 16.5, 0.0, t, t, macwispr.ui.LINK + macwispr.ui.SMALL + macwispr.ui.RIGHT)
+    s.y += 10.0 + h + 30.0
+}
+
+priv fn permission(mut s: macwispr.form.Form, title: str, good: bool, word: str, fix: str, id: u32) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
+    let mid = s.titled(title, "", 0.0)
+    if good { let _ = macwispr.ui.dot(true, word, s.right() - 13.0 - macwispr.ui.width(word, 12.0, macwispr.paint.MEDIUM), mid, false) }
+    else { let _ = s.button(id, fix, s.right(), mid, 0) }
+}
+
+/// A shortcut as keycaps; a click waits for new keys.
+priv fn shortcut(mut s: macwispr.form.Form, f: macwispr.ui.Frame, title: str, about: str, c: macwispr.dictation.Chord, waiting: bool, refused: bool, id: u32, reset: u32) needs { macwispr.ui.Screen } {
+    let mid = s.titled(title, about, 210.0)
+    let style = macwispr.paint.SEMIBOLD + macwispr.paint.MONO
+    let keys: Vec<str> = if waiting { [if refused { "Need ⌘/⌥/⌃" } else { "Recording…" }] } else { macwispr.settings.keys(c) }
+    let all: f64 = -4.0
+    for k in keys { all += std.f64.max(20.0, macwispr.ui.width(k, 11.0, style) + 12.0) + 4.0 }
+    let left = s.right() - all
+    let at = left
+    let ink = if waiting { if refused { macwispr.paint.ORANGE } else { macwispr.paint.ACCENT } } else { macwispr.paint.PRIMARY }
+    for k in keys {
+        let w = std.f64.max(20.0, macwispr.ui.width(k, 11.0, style) + 12.0)
+        macwispr.paint.Paint.fill(at, mid - 10.0, w, 20.0, 5.0, 5.0, ink, if waiting || f.hover == id { 0.15 } else { 0.09 })
+        macwispr.ui.text_center(k, at + w / 2.0, mid - macwispr.ui.height(11.0, style) / 2.0, 11.0, style, ink)
+        at += w + 4.0
+    }
+    let say = if waiting { "$title shortcut: press the new keys, or Escape to keep the old ones" } else { "$title shortcut: ${macwispr.settings.spoken(c)}. Click to change it" }
+    macwispr.paint.Paint.hit(id, left, mid - 10.0, all, 20.0, std.bytes.of_str(say))
+    macwispr.ui.symbol("arrow.counterclockwise", left - 18.0, mid, 10.0, macwispr.paint.SEMIBOLD, if f.hover == reset { macwispr.paint.PRIMARY } else { macwispr.paint.SECONDARY })
+    macwispr.paint.Paint.hit(reset, left - 28.0, mid - 10.0, 20.0, 20.0, std.bytes.of_str("Reset the ${title.lower()} shortcut\tReset to default"))
+}
+
+priv fn listen(mut p: Page, mut a: macwispr.app.App, k: Keys) needs { macwispr.ui.Ui } {
+    p.keys = k
+    p.refused = 0.0
+    a.capturing = k != .None
+    macwispr.ui.Ui.keys_listen(if a.capturing { 1 } else { 0 })
+}
+
+priv fn set_keys(mut a: macwispr.app.App, cancel: bool, c: macwispr.dictation.Chord) needs { macwispr.host.Host } {
+    if cancel { a.settings.cancel = c } else { a.settings.dictation = c }
+    macwispr.settings.save_chord(if cancel { "cancelHotkey" } else { "dictationHotkey" }, c)
+    a.want(.Shortcuts)
+}
+
+pub fn on_hit(mut p: Page, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.keys != .None && id != KEY && id != CANCEL { listen(mut p, mut a, .None) }
+    match id {
+        1000 => a.want(.FetchModel)
+        1001 => a.want(.PauseModel)
+        1002 => a.want(.LoadModel)
+        1003 => a.want(.CopyProblem)
+        1011 => listen(mut p, mut a, if p.keys == .Dictation { .None } else { .Dictation })
+        1013 => listen(mut p, mut a, if p.keys == .Cancel { .None } else { .Cancel })
+        1012 => set_keys(mut a, false, macwispr.settings.first_shortcut(macwispr.host.Host.released() == 1))
+        1014 => set_keys(mut a, true, macwispr.settings.first_cancel())
+        1021 => a.want(.ListMics)
+        1022 | 1023 => a.want(.Repair)
+        1024 => a.want(.ShowSetup)
+        1041 => a.want(.ShowPrivacy)
+        1050 => a.want(.RefetchModel)
+        1051 => {
+            count(mut p, a)
+            let text = "This deletes ${p.history} dictations from this Mac and resets your stats."
+            macwispr.ui.Ui.ask(CLEAR_YES, std.bytes.of_str("Clear all transcription history?"), std.bytes.of_str(text), std.bytes.of_str("Clear History"))
+        }
+        1052 => {
+            // As in 1.4, the saved test recordings go too: they hold the same words.
+            if macwispr.host.Host.write(std.bytes.of_str(a.history_path()), std.bytes.of_str("[]")) == 0 {
+                macwispr.host.Host.captures_clear(std.bytes.of_str(captures(a)))
+                a.want(.HistoryChanged)
+            }
+            count(mut p, a)
+        }
+        1061 => macwispr.host.Host.captures_open(std.bytes.of_str(captures(a)))
+        1062 => {
+            let text = "This deletes ${p.captures} saved audio and transcript captures from this Mac."
+            macwispr.ui.Ui.ask(CAPTURES_YES, std.bytes.of_str("Delete all saved dictation captures?"), std.bytes.of_str(text), std.bytes.of_str("Delete Captures"))
+        }
+        1063 => { macwispr.host.Host.captures_clear(std.bytes.of_str(captures(a))); count(mut p, a) }
+        _ => {}
+    }
+}
+
+pub fn on_value(mut p: Page, mut a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.keys != .None { listen(mut p, mut a, .None) }
+    let on = value == "1"
+    match id {
+        1010 => { a.settings.toggle = on; macwispr.settings.save_text("dictationMode", if on { "Toggle" } else { "Hold" }) }
+        1020 => a.pick_mic(value)
+        1030 => {
+            let i = std.num.parse_u64(value) ?? 2
+            a.settings.insertion = INSERTIONS[if i < 3 { i } else { 2 }].clone()
+            macwispr.settings.save_text("insertionMode", a.settings.insertion)
+        }
+        1031 => { a.settings.restore = on; macwispr.settings.save_switch("restoreClipboardAfterPaste", on) }
+        1032 => a.settings.capitalize = on
+        1033 => {
+            let v = ((std.num.parse_f64(value) ?? 40.0) / 5.0 + 0.5).floor() * 5.0
+            if v != a.settings.wpm { a.settings.wpm = v; macwispr.settings.save_number("typingWPM", v) }
+        }
+        1040 => { a.settings.share_usage = on; macwispr.settings.save_switch("telemetryOptIn", on) }
+        1042 => { a.settings.leaderboard = on; macwispr.settings.save_switch("leaderboardOptIn", on) }
+        1060 => { a.settings.captures = on; macwispr.settings.save_switch("devCaptureEnabled", on) }
+        _ => {}
+    }
+}
+
+/// Pressed keys: "keyCode modifiers" with Carbon's bits, or nothing for Esc.
+pub fn on_text(mut p: Page, mut a: macwispr.app.App, _id: u32, text: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.keys == .None { return }
+    let part = text.split(" ")
+    if part.len() != 2 { listen(mut p, mut a, .None); return }
+    let m = std.num.parse_u64(part[1]) ?? 0
+    let c = macwispr.dictation.Chord { command: m / 256 % 2 == 1, control: m / 4096 % 2 == 1, keyCode: std.num.parse_u64(part[0]) ?? 49, option: m / 2048 % 2 == 1, shift: m / 512 % 2 == 1 }
+    let cancel = p.keys == .Cancel
+    // The dictation shortcut works everywhere, so it must not take a key away from typing.
+    if !cancel && !macwispr.settings.safe(c) { p.refused = macwispr.host.Host.clock() + 1.2; return }
+    set_keys(mut a, cancel, c)
+    listen(mut p, mut a, .None)
+}
 
 pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
 
-pub fn tick(mut _p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } { false }
+pub fn tick(mut p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.refused == 0.0 || macwispr.host.Host.clock() < p.refused { return false }
+    p.refused = 0.0
+    true
+}

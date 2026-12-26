@@ -33,6 +33,7 @@ struct State {
     app: macwispr.app.App
     window: macwispr.window.Window
     panel: macwispr.panel.Panel
+    sheet: macwispr.sheet.Sheet = .Closed
     /// What the menu bar icon says after a dictation, and until when.
     said: Option<(u32, str, str)> = .None
     said_until: f64 = 0.0
@@ -236,6 +237,7 @@ priv fn hide_notice(mut s: State) needs { macwispr.host.Host } {
 /// A click on a place the app has drawn.
 priv fn on_hit(mut s: State, id: u32, now: f64) needs { macwispr.ui.Screen, macwispr.hud.Drawing, std.sys.Fs } {
     if id >= macwispr.panel.FIRST && id <= macwispr.panel.LAST { macwispr.panel.on_hit(mut s.panel, mut s.app, id); return }
+    if id >= macwispr.sheet.FIRST && id <= macwispr.sheet.LAST { macwispr.sheet.on_hit(mut s.app, id); s.stale = true; return }
     match id {
         31 => { macwispr.window.show(mut s.window, mut s.app, .About); return }
         32 => { macwispr.host.Host.update_check(); return }
@@ -261,11 +263,7 @@ priv fn on_hit(mut s: State, id: u32, now: f64) needs { macwispr.ui.Screen, macw
         .OpenStorage => macwispr.host.Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.settings.Storage"))
         .OpenSpeechSettings => macwispr.window.show(mut s.window, mut s.app, .Configuration)
         .PasteAgain => paste_last(mut s, now)
-        .CopyDetails => {
-            let buffer = Vec.filled<u8>(256, 0)
-            let k = macwispr.host.Host.about_system(mut buffer)
-            macwispr.host.Host.copy(std.bytes.of_str("${std.text.from_utf8_slice(buffer.view_of()[0..k.to_u64()]) ?? ""}\n$details"), 0)
-        }
+        .CopyDetails => copy_details(details)
     }
 }
 
@@ -328,6 +326,13 @@ priv fn caret(text: str) -> Option<macwispr.particles.Box> {
 /// The size of the recording window.
 priv fn window(s: State, now: f64) -> (f64, f64) {
     if s.hud.look == .Island { (macwispr.hud.OPEN_W + 40.0, s.hud.notch_h + 149.0) } else { macwispr.hud.card_size(s.hud, now) }
+}
+
+/// For a bug report.
+priv fn copy_details(details: str) needs { macwispr.host.Host } {
+    let buffer = Vec.filled<u8>(256, 0)
+    let k = macwispr.host.Host.about_system(mut buffer)
+    macwispr.host.Host.copy(std.bytes.of_str("${std.text.from_utf8_slice(buffer.view_of()[0..k.to_u64()]) ?? ""}\n$details"), 0)
 }
 
 /// Puts the last text in once more, into the app that was in front before.
@@ -416,7 +421,13 @@ priv fn wants(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.D
                 macwispr.host.Host.model_delete(std.bytes.of_str(s.model))
                 start_model(mut s, true)
             }
-            .ShowSetup | .ShowPrivacy | .CloseSheet => {}
+            .ListMics => list_mics(mut s)
+            .CopyProblem => if s.app.problem is .Some(n) { copy_details("${n.title}\n${n.details}") }
+            .ShowSetup | .ShowPrivacy => {
+                if !s.window.open { macwispr.window.show(mut s.window, mut s.app, .Home) }
+                s.sheet = if w == .ShowSetup { .Setup } else { .Privacy }
+            }
+            .CloseSheet => { s.sheet = .Closed; macwispr.ui.Ui.sheet_hide() }
             .CheckUpdates => macwispr.host.Host.update_check()
             .CopyLast => macwispr.host.Host.copy(std.bytes.of_str(s.app.last_text), 0)
             .PasteLast => paste_last(mut s, now)
@@ -485,12 +496,19 @@ priv fn settle(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.
     s.stale = false
     macwispr.window.draw(mut s.window, mut s.app)
     if s.panel.open { let _ = macwispr.panel.draw(s.panel, s.app) }
+    if s.sheet != .Closed {
+        let h = macwispr.sheet.draw(s.sheet, s.app)
+        macwispr.ui.Ui.sheet_show(macwispr.sheet.width(s.sheet), h)
+        // Now that its view exists.
+        let _ = macwispr.sheet.draw(s.sheet, s.app)
+    }
 }
 
 priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwispr.ui.Screen, macwispr.hud.Drawing, std.sys.Fs } {
     let now = macwispr.host.Host.clock()
     match kind {
-        1 => if s.phase == .Recording && s.app.settings.toggle { stop(mut s, now) } else { begin(mut s, now) }
+        // The shortcut that is being changed was pressed once more.
+        1 => if s.app.capturing { macwispr.window.on_keys(mut s.window, mut s.app, "${s.app.settings.dictation.keyCode} ${macwispr.dictation.modifiers(s.app.settings.dictation)}") } else { if s.phase == .Recording && s.app.settings.toggle { stop(mut s, now) } else { begin(mut s, now) } }
         2 => if s.phase == .Recording && !s.app.settings.toggle { stop(mut s, now) }
         3 => if s.phase == .Recording {
             macwispr.host.Host.record_cancel()
@@ -519,9 +537,9 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwisp
         // The toolkit's (native/ui.h).
         15 => {
             let id = value.to_u32()
-            if id >= macwispr.panel.FIRST && id <= macwispr.panel.LAST { macwispr.panel.on_value(mut s.panel, mut s.app, id, text); s.stale = true } else {
+            if id >= macwispr.panel.FIRST && id <= macwispr.panel.LAST { macwispr.panel.on_value(mut s.panel, mut s.app, id, text); s.stale = true } else { if id >= macwispr.sheet.FIRST && id <= macwispr.sheet.LAST { macwispr.sheet.on_value(mut s.app, id, text); s.stale = true } else {
                 macwispr.window.on_value(mut s.window, mut s.app, id, text)
-            }
+            } }
         }
         16 => macwispr.window.on_text(mut s.window, mut s.app, value.to_u32(), text)
         17 => {
@@ -532,7 +550,7 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwisp
         }
         18 => macwispr.window.on_scroll(mut s.window, mut s.app, value)
         19 => s.stale = true
-        20 => { s.window.open = value != 0.0; if s.window.open { refresh(mut s); s.stale = true } }
+        20 => { s.window.open = value != 0.0; if s.window.open { refresh(mut s); s.stale = true } else { if s.app.capturing { s.app.capturing = false; macwispr.ui.Ui.keys_listen(0) } } }
         21 => macwispr.window.on_keys(mut s.window, mut s.app, text)
         22 => list_mics(mut s)
         23 => on_model(mut s, text, value, now)
@@ -571,6 +589,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         refresh(mut s)
         list_mics(mut s)
         start_model(mut s, false)
+        // As 1.4: the window opens when the app is opened, but not at login. Rehearsals have no windows.
+        let quiet = std.sys.Env.var("MACWISPR_FAKE_MIC").is_some()
+        if !quiet && macwispr.host.Host.at_login() == 0 { s.app.want(.Open { pane: .Home }) }
+        if !quiet && (!s.app.settings.set_up || s.app.model == .Missing) { s.app.want(.ShowSetup) }
         let buffer = Vec.filled<u8>(262144, 0)
         settle(mut s, macwispr.host.Host.clock())
         while !s.quit {

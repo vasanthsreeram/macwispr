@@ -4,6 +4,7 @@
 ///   snapshot notices <out.png> <light|dark>
 ///   snapshot film <out folder> <light|dark> <quiet|calm|glide>       one dictation into a text field, 60 pictures a second, in three layers
 ///   snapshot page <pane> <out.png> <light|dark> <width> <height>     the window with a page; pane: home, appearance, ...
+///   snapshot sheet <out.png> <light|dark> <setup|new|fetching|privacy>
 ///   snapshot panel <out.png> <light|dark>
 ///     MACWISPR_DATA_DIR: folder with an invented history.json; MACWISPR_LOGO: docs/assets/logo.png
 namespace macwispr.snapshot
@@ -147,6 +148,18 @@ priv fn page(a: Vec<str>) needs { std.sys.Fs, std.sys.Env, macwispr.ui.Screen } 
     let _ = macwispr.ui.Ui.shot(0, w, h, std.bytes.of_str(a[2]))
 }
 
+priv fn sheet(a: Vec<str>) needs { std.sys.Env, macwispr.ui.Screen } {
+    macwispr.ui.Ui.shot_begin(720.0, 640.0, if a[2] == "dark" { 1 } else { 0 })
+    let app = pretend()
+    let which: macwispr.sheet.Sheet = if a[3] == "privacy" { .Privacy } else { .Setup }
+    if a[3] == "new" { app.model = .Missing; app.microphone = false; app.accessibility = false }
+    if a[3] == "fetching" { app.model = .Fetching { part: 0.41 } }
+    for _ in 0..2u64 {
+        let h = macwispr.sheet.draw(which, app)
+        let _ = macwispr.ui.Ui.shot(macwispr.ui.SHEET, macwispr.sheet.width(which), h, std.bytes.of_str(a[1]))
+    }
+}
+
 priv fn panel(a: Vec<str>) needs { std.sys.Fs, std.sys.Env, macwispr.ui.Screen } {
     macwispr.ui.Ui.shot_begin(720.0, 640.0, if a[2] == "dark" { 1 } else { 0 })
     let app = pretend()
@@ -162,6 +175,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, s
     let a = std.os.args()
     provide { macwispr.hud.Drawing, macwispr.ui.Ui, macwispr.host.Host } {
         if a.len() == 6 && a[0] == "page" { page(a); return 0 }
+        if a.len() == 4 && a[0] == "sheet" { sheet(a); return 0 }
         if a.len() == 3 && a[0] == "panel" { panel(a); return 0 }
         if a.len() == 5 && a[0] == "hud" { hud(a)?; return 0 }
         if a.len() == 3 && a[0] == "notices" {

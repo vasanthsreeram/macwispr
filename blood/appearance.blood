@@ -5,19 +5,114 @@ pub struct Page {}
 
 pub fn new() -> Page { Page {} }
 
+const LIVE: u32 = 1000
+const ANIMATE: u32 = 1001
+const WINDOW: u32 = 1010
+const GLASS: u32 = 1020
+const WINDOWS: [str; 4] = ["island", "classic", "mini", "none"]
+const WINDOW_NAMES: [str; 4] = ["Island", "Classic", "Mini", "None"]
+const GLASSES: [str; 2] = ["clear", "tinted"]
+const GLASS_NAMES: [str; 2] = ["Clear", "Tinted"]
+
 pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
 
-pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
-    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
-    24.0 + macwispr.ui.header("paintbrush.fill", "Appearance", "How the recording window looks while you speak.", x, 24.0) + 24.0
+pub fn draw(mut _p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    let (x, w) = macwispr.ui.column(f, 640.0, 24.0)
+    let _ = macwispr.ui.header("paintbrush.fill", "Appearance", "How the recording window looks while you speak.", x - 4.0, 16.0)
+    let top: f64 = 80.0
+    let words = a.settings.window == "classic" || a.settings.window == "island"
+    let moves = a.settings.window != "none"
+    // Narrow windows put the four tiles closer together, so that none is cut off as in 1.4.
+    let gap = std.f64.clamp((w - 32.0 - 72.0 - 4.0 * 72.0) / 3.0, 8.0, 16.0)
+    let h: f64 = 206.0 + (if words { 56.0 } else { 0.0 }) + (if moves { 56.0 } else { 0.0 })
+    macwispr.ui.card(x, top, w, h)
+    let y = top
+    let _ = macwispr.ui.text_mid("Window", x + 16.0, y + 51.0, 13.0, 0, macwispr.paint.PRIMARY)
+    for i in 0..4u64 {
+        let at = x + w - 16.0 - 72.0 - (3 - i).to_f64() * (72.0 + gap)
+        tile(WINDOW + i.to_u32(), WINDOW_NAMES[i], "Recording window", a.settings.window == WINDOWS[i], at, y + 14.0)
+        window_picture(i, at, y + 14.0)
+    }
+    y += 103.0
+    macwispr.ui.line(x + 16.0, y, w - 16.0)
+    let _ = macwispr.ui.text_mid("Liquid Glass", x + 16.0, y + 51.0, 13.0, 0, macwispr.paint.PRIMARY)
+    for i in 0..2u64 {
+        let at = x + w - 16.0 - 72.0 - (1 - i).to_f64() * (72.0 + gap)
+        tile(GLASS + i.to_u32(), GLASS_NAMES[i], "Liquid Glass", a.settings.glass == GLASSES[i], at, y + 14.0)
+        glass_picture(i == 1, at, y + 14.0)
+    }
+    y += 103.0
+    if words { switch_row(LIVE, "Live draft", "Show words as you speak", a.settings.live, x, y, w); y += 56.0 }
+    if moves { switch_row(ANIMATE, "Text animation", "Words glide to your cursor", a.settings.animate, x, y, w) }
+    top + h + 16.0
 }
 
-pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+priv fn switch_row(id: u32, title: str, about: str, on: bool, x: f64, y: f64, w: f64) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
+    macwispr.ui.line(x + 16.0, y, w - 16.0)
+    let _ = macwispr.ui.text(title, x + 16.0, y + 12.0, 13.0, 0, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.text(about, x + 16.0, y + 30.0, 10.0, 0, macwispr.paint.SECONDARY)
+    macwispr.ui.Ui.toggle(id, x + w - 16.0, y + 28.0, if on { 1 } else { 0 }, std.bytes.of_str(title), macwispr.ui.RIGHT)
+}
 
-pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+/// The backdrop of a tile, its frame, title and click.
+priv fn tile(id: u32, title: str, of: str, chosen: bool, x: f64, y: f64) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.brand(macwispr.paint.BACKDROP, x, y, 72.0, 52.0, 10.0, 1.0)
+    if chosen { macwispr.paint.Paint.stroke(x - 3.0, y - 3.0, 78.0, 58.0, 13.0, 2.0, macwispr.paint.ACCENT, 1.0) }
+    else { macwispr.paint.Paint.stroke(x, y, 72.0, 52.0, 10.0, 1.0, macwispr.paint.PRIMARY, 0.08) }
+    macwispr.ui.text_center(title, x + 36.0, y + 60.0, 10.0, 0, if chosen { macwispr.paint.PRIMARY } else { macwispr.paint.SECONDARY })
+    macwispr.paint.Paint.hit(id, x, y, 72.0, 75.0, std.bytes.of_str(if chosen { "$of: $title, selected" } else { "$of: $title" }))
+}
+
+/// A rounded bar in white, around the middle of a tile.
+priv fn bar(x: f64, y: f64, w: f64, h: f64, alpha: f64) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.fill(x - w / 2.0, y - h / 2.0, w, h, h / 2.0, h / 2.0, macwispr.paint.WHITE, alpha)
+}
+
+priv fn window_picture(i: u64, x: f64, y: f64) needs { macwispr.paint.Paint } {
+    let cx = x + 36.0
+    let cy = y + 26.0
+    match i {
+        0 => {
+            macwispr.paint.Paint.fill(cx - 23.0, y, 46.0, 18.0, 0.0, 8.0, macwispr.paint.BLACK, 1.0)
+            let tall: [f64; 5] = [4.0, 9.0, 6.0, 11.0, 5.0]
+            for k in 0..5u64 { let h = tall[k]; macwispr.paint.Paint.fill(cx - 9.0 + k.to_f64() * 4.0, y + 9.0 - h / 2.0, 2.0, h, 1.0, 1.0, macwispr.paint.WHITE, 0.85) }
+        }
+        1 => {
+            macwispr.paint.Paint.fill(cx - 32.0, cy - 15.5, 64.0, 31.0, 8.0, 8.0, macwispr.paint.WHITE, 0.17)
+            bar(cx, cy - 6.0, 36.0, 3.0, 0.45)
+            bar(cx, cy, 48.0, 3.0, 0.65)
+            bar(cx, cy + 6.0, 28.0, 3.0, 0.50)
+        }
+        2 => {
+            macwispr.paint.Paint.fill(cx - 25.5, cy - 8.5, 51.0, 17.0, 8.5, 8.5, macwispr.paint.BLACK, 0.4)
+            bar(cx - 13.0, cy, 5.0, 5.0, 0.85)
+            bar(cx + 4.5, cy, 22.0, 4.0, 0.5)
+        }
+        _ => macwispr.paint.Paint.symbol(std.bytes.of_str("eye.slash"), cx, cy, 16.0, macwispr.paint.MEDIUM, macwispr.paint.WHITE, 0.45)
+    }
+}
+
+priv fn glass_picture(tinted: bool, x: f64, y: f64) needs { macwispr.paint.Paint } {
+    let l = x + 16.0
+    let t = y + 15.0
+    macwispr.paint.Paint.fill(l, t, 40.0, 22.0, 11.0, 11.0, macwispr.paint.WHITE, if tinted { 0.42 } else { 0.58 })
+    if tinted { macwispr.paint.Paint.fill(l, t, 40.0, 22.0, 11.0, 11.0, macwispr.paint.ACCENT, 0.35) }
+    macwispr.paint.Paint.stroke(l, t, 40.0, 22.0, 11.0, 1.0, macwispr.paint.WHITE, 0.30)
+}
+
+pub fn on_hit(mut _p: Page, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id >= WINDOW && id < WINDOW + 4 { a.set_window(WINDOWS[(id - WINDOW).to_u64()]) }
+    if id >= GLASS && id < GLASS + 2 {
+        a.settings.glass = GLASSES[(id - GLASS).to_u64()].clone()
+        macwispr.settings.save_text("liquidGlassStyle", a.settings.glass)
+    }
+}
+
+pub fn on_value(mut _p: Page, mut a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id == LIVE { a.settings.live = value == "1"; macwispr.settings.save_switch("livePartialsEnabled", a.settings.live) }
+    if id == ANIMATE { a.settings.animate = value == "1"; macwispr.settings.save_switch("particleTextEnabled", a.settings.animate) }
+}
 
 pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
 pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
 pub fn tick(mut _p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } { false }

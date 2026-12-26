@@ -1,0 +1,166 @@
+/// The sheets over the main window: the first-run checklist, and what usage data would hold.
+namespace macwispr.sheet
+
+@derive(Copy, Eq) pub enum Sheet { Closed, Setup, Privacy }
+
+pub const FIRST: u32 = 70
+pub const LAST: u32 = 99
+const MIC: u32 = 70
+const ACCESS: u32 = 71
+const SHORTCUT: u32 = 72
+const FETCH: u32 = 73
+const PAUSE: u32 = 74
+const RETRY: u32 = 75
+const HEAR: u32 = 76
+const BANNER: u32 = 77
+const DONE: u32 = 78
+const READ: u32 = 80
+const NO: u32 = 81
+const YES: u32 = 82
+
+pub fn width(s: Sheet) -> f64 { if s == .Privacy { 480.0 } else { 440.0 } }
+
+/// Draws the sheet and returns its height.
+pub fn draw(s: Sheet, a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
+    macwispr.ui.Ui.begin(macwispr.ui.SHEET)
+    let h = match s { .Setup => setup(a), .Privacy => privacy(a), .Closed => 0.0 }
+    macwispr.ui.Ui.end(macwispr.ui.SHEET, h)
+    h
+}
+
+const W: f64 = 440.0
+const PAD: f64 = 24.0
+
+/// One check. `beside` is the width of its button. Returns the middle of its first line.
+priv fn check(done: bool, title: str, about: str, mut y: f64, beside: f64) -> f64 needs { macwispr.paint.Paint } {
+    macwispr.ui.symbol(if done { "checkmark.circle.fill" } else { "circle" }, PAD + 7.5, y + 8.0, 13.0, 0, if done { macwispr.paint.GREEN } else { macwispr.paint.SECONDARY })
+    let _ = macwispr.ui.text(title, PAD + 25.0, y, 12.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let h = macwispr.ui.para(about, PAD + 25.0, y + 17.0, W - 2.0 * PAD - 33.0 - beside, 10.0, 0, macwispr.paint.SECONDARY)
+    let mid = y + 10.0
+    y += 27.0 + h
+    mid
+}
+
+priv fn button(id: u32, title: str, mid: f64) needs { macwispr.ui.Ui } {
+    let t = std.bytes.of_str(title)
+    macwispr.ui.Ui.button(id, W - PAD, mid, 0.0, t, t, macwispr.ui.SMALL + macwispr.ui.RIGHT)
+}
+
+priv fn setup(a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
+    let keys = macwispr.settings.spoken(a.settings.dictation)
+    macwispr.paint.Paint.brand(macwispr.paint.LOGO, PAD, PAD, 44.0, 44.0, 0.0, 1.0)
+    let _ = macwispr.ui.text("Welcome to MacWispr", PAD + 54.0, PAD + 3.0, 17.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.text("A few checks, then $keys works anywhere.", PAD + 54.0, PAD + 25.0, 12.0, 0, macwispr.paint.SECONDARY)
+    let y: f64 = 84.0
+
+    let mid = check(a.microphone, "Microphone", if a.microphone { "Granted" } else { "So that dictation can hear you" }, mut y, 90.0)
+    if !a.microphone { button(MIC, "Allow…", mid) }
+    let why = "Needed for the shortcut and to type your words. Switch MacWispr on in the list that opens."
+    let mid = check(a.accessibility, "Accessibility", if a.accessibility { "On — MacWispr can type into other apps" } else { why }, mut y, 90.0)
+    if !a.accessibility { button(ACCESS, "Turn On…", mid) }
+    let how = if a.settings.toggle { "On. Press to start, press again to stop." } else { "On. Hold it, speak, let go." }
+    let mid = check(a.shortcut, "Shortcut: $keys", if a.shortcut { how } else { "Another app may be using it. Click Fix, or pick other keys in Configuration." }, mut y, 90.0)
+    if !a.shortcut { button(SHORTCUT, "Fix", mid) }
+
+    // Nothing is downloaded before the user says so.
+    let part: Option<f64> = match a.model { .Fetching { part } | .Paused { part } => .Some(part), _ => .None }
+    let about = match a.model {
+        .Ready => "Ready"
+        .Loading => "Getting ready…"
+        .Missing => "MacWispr needs to download it once: 473 MB. It then works without internet, and your voice stays on this Mac."
+        .Fetching { part } => "Downloading… ${(part * 472.7).to_u64()} of 473 MB"
+        .Paused { part } => "Stopped at ${(part * 100.0).to_u64()}%. It goes on from there."
+        .Broken => if a.problem is .Some(n) { "${n.title}. ${n.message}" } else { "It couldn’t start." }
+    }
+    let mid = check(a.model == .Ready, "Speech model", about, mut y, 90.0)
+    match a.model {
+        .Missing => button(FETCH, "Download", mid)
+        .Fetching { .. } => button(PAUSE, "Cancel", mid)
+        .Paused { .. } => button(FETCH, "Continue", mid)
+        .Broken => button(RETRY, "Try Again", mid)
+        _ => {}
+    }
+    if part is .Some(x) { macwispr.ui.progress(PAD + 25.0, y - 3.0, W - 2.0 * PAD - 25.0, x); y += 13.0 }
+
+    let hears = a.settings.sounds && !a.muted
+    let about = if !a.settings.sounds { "Off in Settings" } else { if a.muted { "Mac output is muted — unmute to hear chimes" } else { "A soft chime when recording starts and stops" } }
+    let mid = check(hears, "Sound feedback", about, mut y, 90.0)
+    if a.settings.sounds { button(HEAR, "Preview", mid) }
+
+    let t = std.bytes.of_str("Show listening banner under the menu bar")
+    macwispr.ui.Ui.toggle(BANNER, PAD, y + 15.0, if a.settings.window != "none" { 1 } else { 0 }, t, macwispr.ui.CHECKBOX)
+    let _ = macwispr.ui.text("Also: menu bar mic turns red with a timer while you speak.", PAD, y + 39.0, 10.0, 0, macwispr.paint.SECONDARY)
+    let end = std.bytes.of_str(if a.status().0 && a.microphone { "Done" } else { "Finish Later" })
+    macwispr.ui.Ui.button(DONE, W - PAD, y + 79.0, 0.0, end, end, macwispr.ui.RETURN + macwispr.ui.RIGHT)
+    y + 79.0 + 12.0 + PAD
+}
+
+const COLLECTED: [str; 7] = [
+    "App version, macOS version, CPU architecture", "Transcription latency (bucketed: <1s, 1–3s, 3–10s, >10s)", "Dictation event counts (completed / failed)",
+    "Hotkey / Accessibility health flags (booleans only)", "Coarse config: provider, model size, hold/toggle, insertion mode",
+    "Failure category enum (no_audio, mic_denied, paste_no_ax, stt_error)", "A random install ID stored only on this Mac",
+]
+const NEVER: [str; 6] = [
+    "Transcription text", "Audio samples or recordings", "Custom vocabulary words", "Clipboard contents", "API keys or secrets",
+    "Hardware identifiers, username, email, or precise location",
+]
+
+priv fn bullets(title: str, lines: [str], y: f64) -> f64 needs { macwispr.paint.Paint } {
+    let _ = macwispr.ui.text(title, PAD + 2.0, y, 11.0, 0, macwispr.paint.PRIMARY)
+    let h = 14.0 + lines.len().to_f64() * 21.0
+    macwispr.ui.form(PAD, y + 18.0, 432.0, h)
+    for i in 0..lines.len() {
+        let at = y + 26.0 + i.to_f64() * 21.0
+        let _ = macwispr.ui.text("•", PAD + 10.0, at, 12.0, 0, macwispr.paint.SECONDARY)
+        let _ = macwispr.ui.text(lines[i], PAD + 24.0, at, 12.0, 0, macwispr.paint.PRIMARY)
+    }
+    y + 18.0 + h + 16.0
+}
+
+priv fn privacy(a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
+    let _ = macwispr.ui.text("Anonymous usage data", PAD, PAD, 17.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let intro = "MacWispr can send anonymous, content-free reliability signals so we can fix issues like a silently dead shortcut after updates. Telemetry is opt-in and off by default."
+    let y = PAD + 37.0
+    y += macwispr.ui.para(intro, PAD, y, 432.0, 13.0, 0, macwispr.paint.SECONDARY) + 16.0
+    y = bullets("We collect", COLLECTED[0..7], y)
+    y = bullets("We never collect", NEVER[0..6], y)
+    let t = std.bytes.of_str("Read PRIVACY.md on GitHub")
+    macwispr.ui.Ui.button(READ, PAD, y + 8.0, 0.0, t, t, macwispr.ui.LINK)
+    y += 48.0
+    let t = std.bytes.of_str("Not now")
+    macwispr.ui.Ui.button(NO, PAD, y, 0.0, t, t, macwispr.ui.ESCAPE)
+    let t = std.bytes.of_str(if a.settings.share_usage { "Keep sharing" } else { "Share anonymous data" })
+    macwispr.ui.Ui.button(YES, 480.0 - PAD, y, 0.0, t, t, macwispr.ui.RETURN + macwispr.ui.RIGHT)
+    y + 12.0 + PAD
+}
+
+pub fn on_hit(mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen } {
+    match id {
+        70 => a.want(.AskMicrophone)
+        71 | 72 => a.want(.Repair)
+        73 => a.want(.FetchModel)
+        74 => a.want(.PauseModel)
+        75 => a.want(.LoadModel)
+        76 => {
+            a.muted = macwispr.host.Host.muted() == 1
+            if a.settings.start != "None" { macwispr.host.Host.sound(std.bytes.of_str(a.settings.start), a.settings.volume * 0.55) }
+        }
+        78 => {
+            a.settings.set_up = true
+            macwispr.settings.save_switch("hasCompletedOnboarding", true)
+            a.want(.CloseSheet)
+        }
+        80 => macwispr.host.Host.open_url(std.bytes.of_str("https://github.com/vasanthsreeram/macwispr/blob/main/PRIVACY.md"))
+        // "Not now" changes nothing, as when 1.4 shows this from Settings.
+        81 | 82 => {
+            if id == YES { a.settings.share_usage = true; macwispr.settings.save_switch("telemetryOptIn", true) }
+            macwispr.settings.save_switch("telemetryDisclosureSeen", true)
+            a.want(.CloseSheet)
+        }
+        _ => {}
+    }
+}
+
+pub fn on_value(mut a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen } {
+    if id == BANNER { a.set_window(if value == "1" { "classic" } else { "none" }) }
+}
