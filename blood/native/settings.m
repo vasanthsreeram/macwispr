@@ -1,4 +1,4 @@
-// Saving settings, and which microphones there are.
+// Saving settings, and whether the sound is off. The microphones are in audio.m.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreAudio/CoreAudio.h>
@@ -27,62 +27,10 @@ void mw_save(const uint8_t *name, uint64_t n, uint32_t sort, const uint8_t *valu
     }
 }
 
-// ---- Microphones -----------------------------------------------------------------------------
+// ---- Sound output -----------------------------------------------------------------------------
 
 static AudioObjectPropertyAddress at(AudioObjectPropertySelector what, AudioObjectPropertyScope scope) {
     return (AudioObjectPropertyAddress){what, scope, kAudioObjectPropertyElementMain};
-}
-
-static NSString *string_of(AudioObjectID device, AudioObjectPropertySelector what) {
-    AudioObjectPropertyAddress a = at(what, kAudioObjectPropertyScopeGlobal);
-    CFStringRef s = NULL;
-    UInt32 size = sizeof s;
-    return AudioObjectGetPropertyData(device, &a, 0, NULL, &size, &s) == noErr && s ? CFBridgingRelease(s) : nil;
-}
-
-static bool hears(AudioObjectID device) {
-    AudioObjectPropertyAddress a = at(kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeInput);
-    UInt32 size = 0, channels = 0;
-    if (AudioObjectGetPropertyDataSize(device, &a, 0, NULL, &size) != noErr || size < sizeof(AudioBufferList)) return false;
-    AudioBufferList *list = malloc(size);
-    if (AudioObjectGetPropertyData(device, &a, 0, NULL, &size, list) == noErr)
-        for (UInt32 i = 0; i < list->mNumberBuffers; i++) channels += list->mBuffers[i].mNumberChannels;
-    free(list);
-    return channels > 0;
-}
-
-static void watch_devices(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        AudioObjectPropertySelector both[] = {kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice};
-        for (int i = 0; i < 2; i++) {
-            AudioObjectPropertyAddress a = at(both[i], kAudioObjectPropertyScopeGlobal);
-            AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &a, dispatch_get_main_queue(), ^(UInt32 n, const AudioObjectPropertyAddress *x) { mw_post(EV_DEVICES, @"", 0); });
-        }
-    });
-}
-
-// "uid\tname" a line, by name. Only asks what is there; no microphone is opened.
-int64_t mw_mics(uint8_t *out, uint64_t cap) {
-    watch_devices();
-    AudioObjectPropertyAddress a = at(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
-    UInt32 size = 0;
-    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &a, 0, NULL, &size) != noErr || !size) return 0;
-    AudioObjectID *ids = malloc(size);
-    NSMutableArray *all = [NSMutableArray new];
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, ids) == noErr)
-        for (UInt32 i = 0; i < size / sizeof *ids; i++) {
-            NSString *uid = string_of(ids[i], kAudioDevicePropertyDeviceUID), *name = string_of(ids[i], kAudioObjectPropertyName);
-            UInt32 alive = 1, n = sizeof alive;
-            AudioObjectPropertyAddress b = at(kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal);
-            AudioObjectGetPropertyData(ids[i], &b, 0, NULL, &n, &alive);
-            if (uid.length && name && alive && hears(ids[i])) [all addObject:@[uid, name]];
-        }
-    free(ids);
-    [all sortUsingComparator:^(NSArray *p, NSArray *q) { return [p[1] localizedCaseInsensitiveCompare:q[1]]; }];
-    NSMutableString *s = [NSMutableString new];
-    for (NSArray *m in all) [s appendFormat:@"%@\t%@\n", m[0], [m[1] stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
-    return give(s, out, cap);
 }
 
 static AudioObjectID default_device(AudioObjectPropertySelector what) {
@@ -90,11 +38,6 @@ static AudioObjectID default_device(AudioObjectPropertySelector what) {
     AudioObjectID d = kAudioObjectUnknown;
     UInt32 size = sizeof d;
     return AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, &d) == noErr ? d : kAudioObjectUnknown;
-}
-
-int64_t mw_default_mic(uint8_t *out, uint64_t cap) {
-    AudioObjectID d = default_device(kAudioHardwarePropertyDefaultInputDevice);
-    return give((d ? string_of(d, kAudioObjectPropertyName) : nil) ?: @"System Default", out, cap);
 }
 
 // The chimes cannot be heard: the sound is off or the volume is at zero.

@@ -3,6 +3,10 @@ ed25519_32.dll
 ed25519_64.dll
 test.c
 
+Verify-only size trims:
+- precomp_data.h / ge.c: base[32][8] signing table and ge_scalarmult_base guarded under #ifdef MW_UPDATE_TEST.
+- sha512.h / sha512.c: delegates to Apple CommonCrypto CC_SHA512 on __APPLE__.
+
 Retrieved source: git@github.com:sparkle-project/ed25519.git
 Branch: master
 Commit: 7fa6712ef5d581a6981ec2b08ee623314cd1d1c4

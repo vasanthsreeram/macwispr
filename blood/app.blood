@@ -119,9 +119,9 @@ pub fn App.mic_menu(a: App) -> (str, u32) {
     (lines, chosen)
 }
 
-/// Saves what was picked in that menu. The recorder reads `inputDeviceUID` when a dictation starts.
+/// Saves what was picked in that menu and takes it into use.
 pub fn App.pick_mic(mut a: App, item: str) needs { macwispr.host.Host } {
     let i = std.num.parse_u64(item) ?? 0
     a.settings.mic = if i >= 2 && i - 2 < a.mics.len() { a.mics[i - 2].uid.clone() } else { "" }
-    macwispr.settings.save_text("inputDeviceUID", a.settings.mic)
+    macwispr.host.Host.set_mic(std.bytes.of_str(a.settings.mic))
 }

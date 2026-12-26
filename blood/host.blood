@@ -54,8 +54,10 @@ pub extern service Host {
     /// `sort`: 0 text, 1 switch, 2 number, 3 JSON kept as data, 4 forget it.
     fn save(name: [u8], sort: u32, value: [u8]) = "mw_save"
     /// "uid\tname" a line.
-    fn mics(mut out: [u8]) -> i64 = "mw_mics"
-    fn default_mic(mut out: [u8]) -> i64 = "mw_default_mic"
+    fn mics(mut out: [u8]) -> i64 = "mw_input_devices"
+    fn default_mic(mut out: [u8]) -> i64 = "mw_default_input_name"
+    /// Saves the choice ("" for the system's) and takes it into use, also while recording.
+    fn set_mic(uid: [u8]) = "mw_set_input_device"
     fn sound_after(name: [u8], volume: f64, seconds: f64) = "mw_sound_after"
     /// The folder of saved test recordings: how many there are, showing it in the Finder, emptying it.
     fn captures(dir: [u8]) -> u32 = "mw_captures"

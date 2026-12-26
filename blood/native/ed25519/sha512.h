@@ -3,6 +3,12 @@
 
 #include <stddef.h>
 
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+typedef struct sha512_context_ {
+    CC_SHA512_CTX cc;
+} sha512_context;
+#else
 #include "fixedint.h"
 
 /* state */
@@ -11,6 +17,7 @@ typedef struct sha512_context_ {
     size_t curlen;
     unsigned char buf[128];
 } sha512_context;
+#endif
 
 
 int sha512_init(sha512_context * md);

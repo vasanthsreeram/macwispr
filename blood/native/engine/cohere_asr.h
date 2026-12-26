@@ -115,6 +115,21 @@ uint64_t cohere_asr_working_set_bytes(const CohereAsrModel *model);
  * (bounded by os_proc_available_memory() on physical iOS devices). */
 uint64_t cohere_asr_available_memory_bytes(const CohereAsrModel *model);
 
+/* Releases temporary GPU/CPU scratch buffers, streaming caches, and repacked decoder
+ * weights while keeping compiled Metal pipelines and the mapped checkpoint alive.
+ * Subsequent transcription (or cohere_asr_warm()) re-packs weights in a few milliseconds.
+ * Safe with NULL. */
+void cohere_asr_trim_idle(CohereAsrModel *model);
+
+/* Ensures GPU residency and repacked decoder weights are ready after cohere_asr_trim_idle().
+ * No-op when already warm. Returns 0 on success. */
+int cohere_asr_warm(CohereAsrModel *model);
+
+/* Registers an optional cooperative cancellation flag polled at safe decode boundaries.
+ * Pass NULL to clear. When non-zero during transcription, the call stops cleanly,
+ * returns 5 without altering streaming prefix caches, and leaves the model ready. */
+void cohere_asr_set_cancel_flag(CohereAsrModel *model, const volatile int *flag);
+
 #ifdef __cplusplus
 }
 #endif
