@@ -1,3 +1,7 @@
+/* C interface of nanoattention (include/cohere_asr.h, v0.3.91), Copyright (c) 2026 justrach, MIT
+ * licence: licenses/nanoattention-MIT.txt. Same types, names and signatures, so a program can link
+ * either library. In mlx-asm word timestamps are not implemented: cohere_asr_supports_timestamps
+ * returns 0 and the *_detailed calls fail when timestamps != 0. */
 #ifndef COHERE_ASR_H
 #define COHERE_ASR_H
 
