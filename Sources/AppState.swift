@@ -1410,7 +1410,11 @@ final class AppState {
         guard !isRecording else { return }
         // Idle-unloaded local weights: reload then start (disk cache is kept).
         // Start only if no key-up / Esc / toggle-off arrived during the reload.
-        if transcriptionProvider == .local, !isModelLoaded {
+        if transcriptionProvider == .local, !isModelLoaded, canRecordWhileLoading {
+            // Under a second from disk: open the mic now so the first words are
+            // kept, and let the final pass wait for the weights.
+            if !isModelLoading { Task { await loadModel() } }
+        } else if transcriptionProvider == .local, !isModelLoaded {
             if isModelLoading, !pendingStart.isReloading { return }
             guard pendingStart.request() else { return }
             Task { @MainActor [weak self] in
@@ -1682,9 +1686,21 @@ final class AppState {
         }
     }
 
+    /// Cohere Nano: a full pass takes tens of milliseconds and the weights load
+    /// in under a second, so neither is worth trading for lost words.
+    private var isFastLocalEngine: Bool {
+        transcriptionProvider == .local && asrModelSize.engine == .cohereMetal
+    }
+
+    private var canRecordWhileLoading: Bool {
+        isFastLocalEngine && CohereModelStore.isReady
+    }
+
     /// Prefer the live HUD draft when almost no new audio arrived after it.
     private func shouldReuseLiveDraft(draft: String, totalSamples: Int) -> Bool {
         guard !draft.isEmpty else { return false }
+        // The draft can miss the last words; re-reading everything is cheap here.
+        guard !isFastLocalEngine else { return false }
         // Local batch re-runs + Grok streaming both leave a trustworthy draft.
         guard transcriptionProvider == .local || transcriptionProvider == .grok else { return false }
         guard lastLivePartialSampleCount >= Self.livePartialMinSamples else { return false }
@@ -1709,6 +1725,7 @@ final class AppState {
         isRecording = false
         recordingSession += 1
         let finishSession = recordingSession
+        let releasedAt = Date()
         // A new dictation may start while this one finalizes; leave its HUD,
         // phase and live draft alone.
         let superseded = { self.recordingSession != finishSession }
@@ -1745,7 +1762,7 @@ final class AppState {
 
         // If a live pass is still running, wait for it — that result is usually
         // the full utterance and avoids a second multi-second STT on the actor.
-        if livePartialInFlight {
+        if livePartialInFlight, !isFastLocalEngine {
             await drainInFlightLivePartial()
             // A dictation started during the drain owns `currentTranscription` now.
             if !superseded() {
@@ -1842,25 +1859,36 @@ final class AppState {
             HistoryStore.trimInPlace(&transcriptionHistory)
             scheduleHistorySave()
 
-            // Local-only debug dump (off by default). Never sent as telemetry.
-            if devCaptureEnabled || DevCaptureStore.isEnabled {
-                DevCaptureStore.save(
-                    samples: Self.devCapturePCM(from: ring),
-                    entryId: entryId,
-                    rawSTT: text,
-                    afterPostProcess: afterLight,
-                    polished: processed,
-                    audioDuration: audioDuration,
-                    sttLatency: sttLatency,
-                    transcriptionProvider: transcriptionProvider.rawValue,
-                    asrModel: transcriptionProvider == .local ? asrModelSize.rawValue : nil,
-                    polishProvider: polishProvider.rawValue,
-                    polishModel: polishProvider == .local ? polishLocalModel.rawValue : nil
-                )
-            }
-
             // Carbon can detect ⌥Space without AX, but paste/type still needs it.
             let outcome = textInserter.insert(text: processed, mode: insertionMode, restoreClipboard: restoreClipboardAfterPaste)
+            NSLog("MacWispr: key release to insert %.0f ms (speech model %.0f ms, audio %.1f s)",
+                  Date().timeIntervalSince(releasedAt) * 1000, sttLatency * 1000, audioDuration)
+
+            // Local-only debug dump (off by default). Never sent as telemetry.
+            // After the insert and off the main thread, so it cannot delay the text.
+            if devCaptureEnabled || DevCaptureStore.isEnabled {
+                let samples = Self.devCapturePCM(from: ring)
+                let provider = transcriptionProvider.rawValue
+                let asrModel = transcriptionProvider == .local ? asrModelSize.rawValue : nil
+                let polish = polishProvider.rawValue
+                let polishModel = polishProvider == .local ? polishLocalModel.rawValue : nil
+                let finalText = processed
+                Task.detached(priority: .utility) {
+                    DevCaptureStore.save(
+                        samples: samples,
+                        entryId: entryId,
+                        rawSTT: text,
+                        afterPostProcess: afterLight,
+                        polished: finalText,
+                        audioDuration: audioDuration,
+                        sttLatency: sttLatency,
+                        transcriptionProvider: provider,
+                        asrModel: asrModel,
+                        polishProvider: polish,
+                        polishModel: polishModel
+                    )
+                }
+            }
             let telemetryOutcome: TelemetryInsertionOutcome
             switch outcome {
             case .ok:
@@ -2097,6 +2125,10 @@ final class AppState {
     private func transcribeCapture(_ ring: SampleRing) async throws -> String {
         switch transcriptionProvider {
         case .local:
+            // Recording may have started while the weights were still loading.
+            while canRecordWhileLoading, !isModelLoaded, isModelLoading {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
             // Parakeet ignores context; only pass vocab for Qwen.
             let context = asrModelSize.supportsContext ? asrContext : nil
             let text = try await transcriptionEngine.transcribe(
