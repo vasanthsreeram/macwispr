@@ -1,6 +1,6 @@
 /// Development tool, not part of the app: draws the app's windows to PNG files, so they
 /// can be compared with 1.4 (tools/reference, tools/compare.m).
-///   snapshot hud <times.txt> <out folder> <light|dark> <island|classic|mini>[p]
+///   snapshot hud <times.txt> <out folder> <light|dark> <island|classic|mini>
 ///   snapshot notices <out.png> <light|dark>
 ///   snapshot film <out folder> <light|dark> <quiet|calm|glide>       one dictation into a text field, 60 pictures a second, in three layers
 namespace macwispr.snapshot
@@ -32,7 +32,7 @@ priv fn hud(a: Vec<str>) needs { std.sys.Fs, macwispr.hud.Drawing } fails { std.
     let island = a[4].starts_with("island")
     let look: macwispr.hud.Look = if island { .Island } else { if a[4].starts_with("mini") { .Mini } else { .Classic } }
     let line_h = macwispr.paint.Paint.text_height(14.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED)
-    let h = macwispr.hud.new(look, 180.0, 32.0, line_h, .None)
+    let h = macwispr.hud.new(look, 180.0, 32.0, line_h, .Fade14, 1)
     let tall: f64 = 181.0
     let closes: f64 = 1.0e9
     for line in std.sys.Fs.read_text(a[1])?.lines() {
@@ -40,7 +40,7 @@ priv fn hud(a: Vec<str>) needs { std.sys.Fs, macwispr.hud.Drawing } fails { std.
         if p.len() < 3 { continue }
         let now = std.num.parse_f64(p[2])?
         if p[0] == "metrics" {
-            h = macwispr.hud.new(look, std.num.parse_f64(p[1])?, now, line_h, if a[4].ends_with("p") { .Some(1) } else { .None })
+            h = macwispr.hud.new(look, std.num.parse_f64(p[1])?, now, line_h, .Fade14, 1)
             h.tinted = a[4].ends_with("ct")
             tall = now + 149.0
             continue
@@ -69,7 +69,7 @@ const FILM_H: f64 = 460.0
 /// Layers a (page), b (recording window) and c (what flies); tools/film.sh puts them together.
 priv fn film(out: str, dark: u32, style: macwispr.particles.Style) needs { macwispr.hud.Drawing } {
     let line_h = macwispr.paint.Paint.text_height(14.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED)
-    let h = macwispr.hud.new(.Island, 179.0, 32.0, line_h, .Some(7))
+    let h = macwispr.hud.new(.Island, 179.0, 32.0, line_h, .Settle, 7)
     let left = (FILM_W - 420.0) / 2.0
     let field = macwispr.particles.Box { x: 60.0, y: 372.0, w: 640.0, h: 28.0 }
     // The recording window's corner is 0, 0 for everything that flies.

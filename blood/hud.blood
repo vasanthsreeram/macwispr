@@ -5,6 +5,16 @@ namespace macwispr.hud
 @derive(Copy, Eq) pub enum Look { Classic, Mini, Island }
 @derive(Copy, Eq) pub enum Phase { Listening, Writing, Done, Failed }
 
+/// How new words come into the window.
+@derive(Copy, Eq) pub enum Arrive {
+    /// The text animation is on: softly, and later off to the cursor.
+    Settle
+    /// It is off, or the user asked macOS for less motion: they are simply there.
+    AtOnce
+    /// The fade of 1.4, only for comparing pictures with it.
+    Fade14
+}
+
 /// Text column while words are shown.
 pub const LIVE_W: f64 = 364.0
 pub const OPEN_W: f64 = 380.0
@@ -63,8 +73,7 @@ pub struct Hud {
     line_h: f64 = 17.0
     /// "Tinted" glass: a little of the accent colour.
     pub tinted: bool = false
-    /// The cursor animation is on: words arrive softly and leave for the cursor.
-    pub sparks: bool = false
+    pub arrive: Arrive = .AtOnce
     dice: macwispr.particles.Dice = macwispr.particles.Dice { state: 1 }
     is_open: bool = false
     /// The dictation is over: words and waveform fade where they stand, the check mark comes.
@@ -73,14 +82,14 @@ pub struct Hud {
     wave_row: f64 = 0.0
 }
 
-pub fn new(look: Look, notch_w: f64, notch_h: f64, line_h: f64, sparks: Option<u64>) -> Hud {
+pub fn new(look: Look, notch_w: f64, notch_h: f64, line_h: f64, arrive: Arrive, seed: u64) -> Hud {
     Hud {
         look: look
         notch_w: notch_w
         notch_h: notch_h
         line_h: line_h
-        sparks: sparks.is_some()
-        dice: macwispr.particles.Dice { state: sparks ?? 1 }
+        arrive: arrive
+        dice: macwispr.particles.Dice { state: seed }
         open: macwispr.motion.still(0.0)
         width: macwispr.motion.still(closed_w(notch_w))
         height: macwispr.motion.still(notch_h)
@@ -147,17 +156,26 @@ pub fn say(mut h: Hud, text: str, now: f64) needs { macwispr.paint.Paint } {
             let w = Word { text: incoming[i].clone(), ..old[i].clone() }
             // Still waiting for its turn when this update came: start now.
             if w.reveal_at > now { place += 1 }
-            if w.reveal_at > now && !h.sparks { w.reveal_at = now; w.shown = macwispr.motion.still(0.0); macwispr.motion.go(mut w.shown, 1.0, FADE, now) }
+            if w.reveal_at > now && h.arrive == .Fade14 { w.reveal_at = now; w.shown = macwispr.motion.still(0.0); macwispr.motion.go(mut w.shown, 1.0, FADE, now) }
             h.words.push(move w)
         } else {
             // One word every 54 ms; three signs every 26 ms in a long Chinese tail.
             let turn = if heavy { (fresh / 3).to_f64() * 0.026 } else { fresh.to_f64() * 0.054 }
-            let reveal = if h.sparks { now + 0.012 + place.to_f64() * step } else { now + 0.012 + turn }
+            let reveal = match h.arrive {
+                .Settle => now + 0.012 + place.to_f64() * step
+                .AtOnce => now
+                .Fade14 => now + 0.012 + turn
+            }
             place += 1
             let w = Word { id: h.next_id, text: incoming[i].clone(), in_flow: macwispr.motion.still(0.0), shown: macwispr.motion.still(0.0), reveal_at: reveal }
-            w.soft = h.sparks
-            macwispr.motion.go(mut w.in_flow, 1.0, REFLOW, now)
-            macwispr.motion.go(mut w.shown, 1.0, FADE, reveal)
+            w.soft = h.arrive == .Settle
+            if h.arrive == .AtOnce {
+                w.in_flow = macwispr.motion.still(1.0)
+                w.shown = macwispr.motion.still(1.0)
+            } else {
+                macwispr.motion.go(mut w.in_flow, 1.0, REFLOW, now)
+                macwispr.motion.go(mut w.shown, 1.0, FADE, reveal)
+            }
             h.next_id += 1
             fresh += 1
             h.words.push(move w)
@@ -268,7 +286,9 @@ priv fn resize(mut h: Hud, now: f64) {
     macwispr.motion.go(mut h.corner, if h.is_open && has_text { 22.0 } else { 11.0 }, spring, now)
     macwispr.motion.go(mut h.open, if h.is_open { 1.0 } else { 0.0 }, spring, now)
     macwispr.motion.go(mut h.card, card_h(h), REFLOW, now)
-    if has_text { macwispr.motion.go(mut h.text_in, 1.0, spring, now) }
+    if has_text {
+        if h.arrive == .AtOnce { h.text_in = macwispr.motion.still(1.0) } else { macwispr.motion.go(mut h.text_in, 1.0, spring, now) }
+    }
     if content_h(h) >= MAX_H { macwispr.motion.go(mut h.scroll, content_h(h) - MAX_H, .EaseOut { seconds: 0.28 }, now) }
 }
 

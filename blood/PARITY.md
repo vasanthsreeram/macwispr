@@ -13,6 +13,13 @@ Needs macOS 15, an Apple silicon Mac, Blood 0.0.23, and the Cohere Nano model th
 Hold Shift-Option-Space, speak, let go. The preview has its own settings and history and can run next to 1.4.0.
 Island instead of Classic: `defaults write com.vasanthsreeram.macwispr.blood recordingWindowStyle island`
 
+## Must be there before the switch to Blood
+
+| | State |
+|---|---|
+| Settings > Appearance: a switch "Text animation", with the caption "Words glide to your cursor", for `particleTextEnabled` | Open, comes with that page |
+| Tried by hand: Off, Reduce Motion, and an update from 1.4.0 with it off | Open |
+
 ## Recording window
 
 Difference per pixel, 0 to 255, averaged over the frames. "Visible" is the share of pixels that differ by more than 12.
@@ -56,11 +63,16 @@ every microphone level. The Blood app draws the same moments with the same level
 | Time | 0.78 s | 0.35 s |
 
 Two more to choose from, for now with `defaults write com.vasanthsreeram.macwispr.blood cursorAnimation quiet` or `glide`: half as many dots and fainter, or no dots, where the
-text itself blurs and sinks a little towards the cursor. The setting "Particle animation" still turns it off, and so does Reduce Motion. The text is
+text itself blurs and sinks a little towards the cursor. The text is
 inserted before the animation starts. `snapshot film` and `tools/film.sh` make films of it.
 
 Graphics time per frame at 760 x 460 pt, 2x: 1.4 0.23 ms on average, calm 0.14, quiet 0.22, glide 0.28. All are far below the 16.7 ms of a frame, so the
 particles were not what made the app feel slow. The flight now takes 21 frames instead of 46.
+
+Off (changed on request): 1.4's value `particleTextEnabled` decides, so whoever turned it off stays off. `cursorAnimation` only picks the style when it is on.
+Off means no dots, no blur or glide to the cursor and no fade on arriving words, in every style; 1.4 still faded words in. macOS Reduce Motion does the same.
+The value is read at the start of every dictation, so no restart is needed. The level bars and the opening and closing of the window stay, and with the closing
+Island its words still fade out. Until the switch exists: `defaults write com.vasanthsreeram.macwispr.blood particleTextEnabled -bool false`.
 
 ### Delay
 

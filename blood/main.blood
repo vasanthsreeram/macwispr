@@ -102,10 +102,11 @@ priv fn show_hud(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     let h: f64 = 0.0
     Host.notch(mut w, mut h)
     let line = macwispr.paint.Paint.text_height(14.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED)
-    let sparks = on("particleTextEnabled", true) && macwispr.particles.Sparks.available() == 1
+    // Read for every dictation, so a change counts from the next one. `available` is 0 when macOS is set to reduce motion.
+    let moves = on("particleTextEnabled", true) && macwispr.particles.Sparks.available() == 1
     // The clock as the seed: no two dictations look alike.
-    let hud = macwispr.hud.new(style, w, h, line, if sparks { .Some((now * 1000000.0).to_u64()) } else { .None })
-    if sparks { Host.caret_prepare() }
+    let hud = macwispr.hud.new(style, w, h, line, if moves { .Settle } else { .AtOnce }, (now * 1000000.0).to_u64())
+    if moves { Host.caret_prepare() }
     hud.tinted = (setting("liquidGlassStyle") ?? "clear") == "tinted"
     hud.timer = "0:00"
     if style == .Island { macwispr.hud.open(mut hud, now) }
@@ -305,7 +306,7 @@ priv fn stop(mut s: State, now: f64) needs { Host } {
     chime("feedbackSoundStop", "Pop")
     Host.set_icon(2)
     s.caret = .None
-    s.asked = s.showing && s.hud.sparks
+    s.asked = s.showing && s.hud.arrive == .Settle
     // Found while the model works, so the animation never delays the text.
     if s.asked { Host.caret() }
     s.hud.phase = .Writing
@@ -331,7 +332,7 @@ priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { Host, macwispr
 /// The text is typed, and it is known whether the cursor can be found: the words fly there.
 priv fn land(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     let .Some(it) = std.mem.replace(mut s.landing, .None) else { return }
-    if s.showing && s.hud.sparks && s.caret is .Some(to) {
+    if s.showing && s.hud.arrive == .Settle && s.caret is .Some(to) {
         let x: f64 = 0.0
         let y: f64 = 0.0
         Host.hud_origin(mut x, mut y)
@@ -397,7 +398,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let support = "$home/Library/Application Support"
     let model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? "$support/MacWispr/models/cohere-transcribe-2.0-nano-q8"
-    let s = State { hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0, .None), model: model.clone() }
+    let s = State { hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0, .AtOnce, 1), model: model.clone() }
     provide { Host, macwispr.hud.Drawing } {
         Host.start()
         let own = if Host.released() == 1 { "$support/MacWispr" } else { "$support/MacWispr Blood" }
