@@ -32,6 +32,9 @@ pub struct Settings {
     pub leaderboard: bool = false
     pub captures: bool = false
     pub set_up: bool = false
+    /// The user comes from a version with another speech model and has not been told yet what changed. What 1.4 saved
+    /// about its model stays, so that going back to 1.4 works.
+    pub changed: bool = false
 }
 
 /// Option-Space. Previews leave that to the released app and take Shift-Option-Space.
@@ -86,6 +89,7 @@ pub fn load(capitalize: bool) -> Settings needs { macwispr.host.Host } {
         leaderboard: on("leaderboardOptIn", false)
         captures: on("devCaptureEnabled", false)
         set_up: on("hasCompletedOnboarding", false)
+        changed: (get("asrModelSize") ?? "Cohere-Nano") != "Cohere-Nano" && !on("cohereChangeSeen", false)
     }
 }
 

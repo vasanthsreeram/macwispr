@@ -637,7 +637,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         // As 1.4: the window opens when the app is opened, but not at login. Rehearsals have no windows.
         let quiet = std.sys.Env.var("MACWISPR_FAKE_MIC").is_some()
         if !quiet && macwispr.host.Host.at_login() == 0 { s.app.want(.Open { pane: .Home }) }
-        if !quiet && (!s.app.settings.set_up || s.app.model == .Missing) { s.app.want(.ShowSetup) }
+        if !quiet && (!s.app.settings.set_up || s.app.settings.changed || s.app.model == .Missing) { s.app.want(.ShowSetup) }
         let buffer = Vec.filled<u8>(262144, 0)
         settle(mut s, macwispr.host.Host.clock())
         while !s.quit {

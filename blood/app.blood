@@ -43,6 +43,10 @@ namespace macwispr.app
     Quit
 }
 
+/// Usage data, the leaderboard and saved test recordings: their switches would do nothing yet, so they are not shown.
+/// What 1.4 saved for them stays as it is.
+pub const UNFINISHED: bool = false
+
 pub struct Mic { pub uid: str, pub name: str }
 
 pub struct App {

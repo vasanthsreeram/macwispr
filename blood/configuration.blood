@@ -103,13 +103,7 @@ pub fn draw(mut p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 n
     macwispr.ui.Ui.slider(WPM, s.right() - 236.0, mid, 160.0, a.settings.wpm, 20.0, 200.0, 5.0, std.bytes.of_str("Your typing speed in words a minute"))
     s.end("")
 
-    s.section("Privacy")
-    s.toggle(USAGE, "Share anonymous usage data", "Never includes your words or audio", a.settings.share_usage)
-    let mid = s.row(36.0)
-    let t = std.bytes.of_str("What we collect…")
-    macwispr.ui.Ui.button(WHAT, s.x + 10.0, mid, 0.0, t, t, macwispr.ui.LINK)
-    s.toggle(BOARD, "Appear on public leaderboard", if a.settings.leaderboard { "Shares word and dictation counts only, never your words or audio" } else { "Off. Shares counts only, never your words or audio" }, a.settings.leaderboard)
-    s.end("")
+    if macwispr.app.UNFINISHED { privacy(mut s, a) }
 
     s.section("Advanced")
     let still = a.busy || a.model == .Loading || a.model is .Fetching { .. }
@@ -119,6 +113,22 @@ pub fn draw(mut p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 n
     let _ = s.button(CLEAR, "Clear All…", s.right(), mid, macwispr.ui.RED + (if p.history == 0 { macwispr.ui.DISABLED } else { 0 }))
     s.end("")
 
+    if macwispr.app.UNFINISHED { developer(mut s, p, a) }
+    s.y
+}
+
+priv fn privacy(mut s: macwispr.form.Form, a: macwispr.app.App) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
+    s.section("Privacy")
+    s.toggle(USAGE, "Share anonymous usage data", "Never includes your words or audio", a.settings.share_usage)
+    let mid = s.row(36.0)
+    let t = std.bytes.of_str("What we collect…")
+    macwispr.ui.Ui.button(WHAT, s.x + 10.0, mid, 0.0, t, t, macwispr.ui.LINK)
+    s.toggle(BOARD, "Appear on public leaderboard", if a.settings.leaderboard { "Shares word and dictation counts only, never your words or audio" } else { "Off. Shares counts only, never your words or audio" }, a.settings.leaderboard)
+    s.end("")
+
+}
+
+priv fn developer(mut s: macwispr.form.Form, p: Page, a: macwispr.app.App) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
     s.section("Developer")
     s.toggle(CAPTURE, "Save audio + text locally", "Writes WAV audio and transcripts to this Mac for debugging. Never uploaded", a.settings.captures)
     let mid = s.titled("Saved captures", "", 0.0)
@@ -126,7 +136,6 @@ pub fn draw(mut p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 n
     let at = s.button(FOLDER, "Open Folder", at, mid, 0)
     macwispr.ui.text_right("${p.captures}", at - 4.0, mid, 13.0, macwispr.paint.TABULAR, macwispr.paint.SECONDARY)
     s.end("")
-    s.y
 }
 
 /// The speech model and how it is doing. There is one, so nothing has to be chosen.

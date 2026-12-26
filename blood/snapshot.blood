@@ -4,7 +4,7 @@
 ///   snapshot notices <out.png> <light|dark>
 ///   snapshot film <out folder> <light|dark> <quiet|calm|glide>       one dictation into a text field, 60 pictures a second, in three layers
 ///   snapshot page <pane> <out.png> <light|dark> <width> <height>     the window with a page; pane: home, appearance, ...
-///   snapshot sheet <out.png> <light|dark> <setup|new|fetching|privacy>
+///   snapshot sheet <out.png> <light|dark> <setup|new|old|fetching|privacy>
 ///   snapshot panel <out.png> <light|dark>
 ///   snapshot history <file> <remove|correct> <id> [text]            what the History page does to history.json
 ///     MACWISPR_DATA_DIR: folder with an invented history.json; MACWISPR_LOGO: docs/assets/logo.png
@@ -153,6 +153,7 @@ priv fn sheet(a: Vec<str>) needs { std.sys.Env, macwispr.ui.Screen } {
     macwispr.ui.Ui.shot_begin(720.0, 640.0, if a[2] == "dark" { 1 } else { 0 })
     let app = pretend()
     let which: macwispr.sheet.Sheet = if a[3] == "privacy" { .Privacy } else { .Setup }
+    if a[3] == "old" { app.model = .Missing; app.settings.changed = true }
     if a[3] == "new" { app.model = .Missing; app.microphone = false; app.accessibility = false }
     if a[3] == "fetching" { app.model = .Fetching { part: 0.41 } }
     for _ in 0..2u64 {

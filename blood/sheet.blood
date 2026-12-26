@@ -14,6 +14,7 @@ const RETRY: u32 = 75
 const HEAR: u32 = 76
 const BANNER: u32 = 77
 const DONE: u32 = 78
+const OLD: u32 = 79
 const READ: u32 = 80
 const NO: u32 = 81
 const YES: u32 = 82
@@ -52,6 +53,7 @@ priv fn setup(a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
     let _ = macwispr.ui.text("Welcome to MacWispr", PAD + 54.0, PAD + 3.0, 17.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
     let _ = macwispr.ui.text("A few checks, then $keys works anywhere.", PAD + 54.0, PAD + 25.0, 12.0, 0, macwispr.paint.SECONDARY)
     let y: f64 = 84.0
+    if a.settings.changed { y += news(y) }
 
     let mid = check(a.microphone, "Microphone", if a.microphone { "Granted" } else { "So that dictation can hear you" }, mut y, 90.0)
     if !a.microphone { button(MIC, "Allow…", mid) }
@@ -93,6 +95,29 @@ priv fn setup(a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
     let end = std.bytes.of_str(if a.status().0 && a.microphone { "Done" } else { "Finish Later" })
     macwispr.ui.Ui.button(DONE, W - PAD, y + 79.0, 0.0, end, end, macwispr.ui.RETURN + macwispr.ui.RIGHT)
     y + 79.0 + 12.0 + PAD
+}
+
+const SPOKEN: str = "English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic"
+const LOST: str = "Bulgarian, Croatian, Czech, Danish, Estonian, Finnish, Hungarian, Latvian, Lithuanian, Maltese, Romanian, Russian, Slovak, Slovenian, Swedish and Ukrainian"
+
+/// For people who used another speech model before. Returns its height.
+priv fn news(y: f64) -> f64 needs { macwispr.ui.Screen } {
+    let w = W - 2.0 * PAD - 24.0
+    let one = "MacWispr now uses Cohere Nano. In our test on clear, read English it made fewer mistakes and was faster."
+    let two = "It knows 14 languages: $SPOKEN."
+    let three = "No longer supported: $LOST. If you need one of these, go back to MacWispr 1.4.0."
+    let four = "Your old speech model is still on this Mac. MacWispr does not delete it."
+    let texts: [str; 4] = [one, two, three, four]
+    let h: f64 = 34.0
+    for t in texts { h += macwispr.ui.para_height(t, w, 11.0, 0) + 6.0 }
+    h += 22.0
+    macwispr.ui.card(PAD, y, W - 2.0 * PAD, h)
+    let _ = macwispr.ui.text("A new speech model", PAD + 12.0, y + 11.0, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let at = y + 32.0
+    for t in texts { at += macwispr.ui.para(t, PAD + 12.0, at, w, 11.0, 0, macwispr.paint.SECONDARY) + 6.0 }
+    let t = std.bytes.of_str("Get MacWispr 1.4.0")
+    macwispr.ui.Ui.button(OLD, PAD + 12.0, at + 8.0, 0.0, t, t, macwispr.ui.LINK + macwispr.ui.SMALL)
+    h + 16.0
 }
 
 const COLLECTED: [str; 7] = [
@@ -148,8 +173,10 @@ pub fn on_hit(mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen } {
         78 => {
             a.settings.set_up = true
             macwispr.settings.save_switch("hasCompletedOnboarding", true)
+            if a.settings.changed { a.settings.changed = false; macwispr.settings.save_switch("cohereChangeSeen", true) }
             a.want(.CloseSheet)
         }
+        79 => macwispr.host.Host.open_url(std.bytes.of_str("https://github.com/vasanthsreeram/macwispr/releases/tag/v1.4.0"))
         80 => macwispr.host.Host.open_url(std.bytes.of_str("https://github.com/vasanthsreeram/macwispr/blob/main/PRIVACY.md"))
         // "Not now" changes nothing, as when 1.4 shows this from Settings.
         81 | 82 => {
