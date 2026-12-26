@@ -45,7 +45,7 @@ the same moments, and `tools/compare.m` compares the pixels. "Visibly different"
 | Speech engine | Same | 102 of 102 test clips give the same text as the engine of the first preview |
 | Microphone choice | Open | Uses the system's |
 | Long recordings in overlapping parts | Open | One pass; live words use the last 30 s |
-| Words fly on "Paste again" and "Copy" in the menu | Open | |
+| "Paste again" and "Copy" in the menu | Open | |
 
 ## Data and settings
 
