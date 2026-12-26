@@ -1,0 +1,349 @@
+/// Meetings as 1.4 saves them: one folder each under `Meetings`, with `meeting.json`, `transcript.json`,
+/// `transcript.md` and the audio. Only words and rules here; `recorder.blood` does the work.
+namespace macwispr.meeting
+
+@derive(Copy, Eq, Show) pub enum Status { Recording, Processing, Done, Failed, Interrupted }
+@derive(Copy, Eq, Show) pub enum Source { Microphone, System }
+
+/// `meeting.json`.
+@derive(std.Json, Eq)
+pub struct Meta {
+    pub id: str
+    pub title: str
+    /// UTC, such as 2026-12-26T14:05:09Z.
+    pub startedAt: str
+    pub endedAt: Option<str> = .None
+    pub durationSeconds: f64 = 0.0
+    /// As in the file; `Meta.state` reads it.
+    pub status: str = "recording"
+    pub recordMicrophone: bool
+    pub recordSystemAudio: bool
+    pub model: Option<str> = .None
+    pub wordCount: u64 = 0
+    pub segmentCount: u64 = 0
+    pub error: Option<str> = .None
+    /// Not fatal, such as silence because a permission is off.
+    pub warnings: Option<Vec<str>> = .None
+}
+
+/// A stretch of speech; seconds from the start of the recording.
+@derive(std.Json, Eq, Show)
+pub struct Segment { pub end: f64, pub source: str, pub start: f64, pub text: str }
+
+@derive(std.Json, Eq)
+pub struct Transcript { pub segments: Vec<Segment> }
+
+pub fn Status.name(s: Status) -> str {
+    match s { .Recording => "recording", .Processing => "processing", .Done => "done", .Failed => "failed", .Interrupted => "interrupted" }
+}
+
+pub fn Source.name(s: Source) -> str { if s == .Microphone { "microphone" } else { "system" } }
+
+pub fn Meta.state(m: Meta) -> Status {
+    match m.status { "recording" => .Recording, "processing" => .Processing, "done" => .Done, "failed" => .Failed, _ => .Interrupted }
+}
+
+/// Adds a warning once.
+pub fn Meta.warn(mut m: Meta, text: str) -> bool {
+    let all = std.mem.take(mut m.warnings) ?? []
+    let new = !all.contains(text)
+    if new { all.push(text.clone()) }
+    m.warnings = .Some(move all)
+    new
+}
+
+/// Nothing when the file is damaged or of another kind.
+pub fn read(file: str) -> Option<Meta> {
+    let .Ok(m) = (try std.json.decode<Meta>(file)) else { return .None }
+    match m.status { "recording" | "processing" | "done" | "failed" | "interrupted" => .Some(move m), _ => .None }
+}
+
+pub fn read_transcript(file: str) -> Option<Transcript> { (try std.json.decode<Transcript>(file)).ok() }
+
+// ---- Writing the files as 1.4 does: sorted keys, two spaces, " : " ----------------------------------------
+
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+priv fn yes(b: bool) -> str { if b { "true" } else { "false" } }
+
+pub fn write(m: Meta) -> str {
+    let rows: Vec<str> = ["\"durationSeconds\" : ${m.durationSeconds}"]
+    if m.endedAt is .Some(t) { rows.push("\"endedAt\" : ${quoted(t)}") }
+    if m.error is .Some(t) { rows.push("\"error\" : ${quoted(t)}") }
+    rows.push("\"id\" : ${quoted(m.id)}")
+    if m.model is .Some(t) { rows.push("\"model\" : ${quoted(t)}") }
+    rows.push("\"recordMicrophone\" : ${yes(m.recordMicrophone)}")
+    rows.push("\"recordSystemAudio\" : ${yes(m.recordSystemAudio)}")
+    rows.push("\"segmentCount\" : ${m.segmentCount}")
+    rows.push("\"startedAt\" : ${quoted(m.startedAt)}")
+    rows.push("\"status\" : ${quoted(m.status)}")
+    rows.push("\"title\" : ${quoted(m.title)}")
+    if m.warnings is .Some(all) && !all.is_empty() {
+        let lines: Vec<str> = []
+        for w in all { lines.push("    ${quoted(w)}") }
+        rows.push("\"warnings\" : [\n${std.text.join(lines, ",\n")}\n  ]")
+    }
+    rows.push("\"wordCount\" : ${m.wordCount}")
+    "{\n  ${std.text.join(rows, ",\n  ")}\n}"
+}
+
+pub fn write_transcript(t: Transcript) -> str {
+    if t.segments.is_empty() { return "{\n  \"segments\" : [\n\n  ]\n}" }
+    let parts: Vec<str> = []
+    for s in t.segments {
+        parts.push("    {\n      \"end\" : ${s.end},\n      \"source\" : ${quoted(s.source)},\n      \"start\" : ${s.start},\n      \"text\" : ${quoted(s.text)}\n    }")
+    }
+    "{\n  \"segments\" : [\n${std.text.join(parts, ",\n")}\n  ]\n}"
+}
+
+// ---- Text for people ----------------------------------------------------------------------------------
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// "4:05", "1:04:05".
+pub fn clock(seconds: f64) -> str {
+    let t = seconds.round().to_u64()
+    if t >= 3600 { "${t / 3600}:${two(t % 3600 / 60)}:${two(t % 60)}" } else { "${t / 60}:${two(t % 60)}" }
+}
+
+/// "00:04:05", in transcripts.
+pub fn at(seconds: f64) -> str {
+    let t = seconds.floor().to_u64()
+    "${two(t / 3600)}:${two(t % 3600 / 60)}:${two(t % 60)}"
+}
+
+/// "Me" and "Others", only when both sides were recorded.
+pub fn speaker(source: str, both: bool) -> str { if !both { "" } else { if source == "microphone" { "Me" } else { "Others" } } }
+
+/// The transcript in the window and on the clipboard.
+pub fn plain(m: Meta, t: Transcript) -> str {
+    let lines: Vec<str> = []
+    for s in t.segments {
+        let who = speaker(s.source, m.recordMicrophone && m.recordSystemAudio)
+        lines.push(if who.is_empty() { "[${at(s.start)}] ${s.text}" } else { "[${at(s.start)}] $who: ${s.text}" })
+    }
+    std.text.join(lines, "\n\n")
+}
+
+/// `transcript.md`.
+pub fn markdown(m: Meta, t: Transcript) -> str {
+    let both = m.recordMicrophone && m.recordSystemAudio
+    let sources = if both { "microphone + system audio" } else { if m.recordMicrophone { "microphone" } else { if m.recordSystemAudio { "system audio" } else { "none" } } }
+    let out = "# ${m.title}\n\n- Started: ${m.startedAt}\n- Duration: ${clock(m.durationSeconds)}\n- Sources: $sources\n"
+    if both { out.push("- Speakers: Me = microphone, Others = system audio (other apps)\n") }
+    if t.segments.is_empty() { out.push("\n_No speech detected._") }
+    for s in t.segments {
+        let who = speaker(s.source, both)
+        out.push(if who.is_empty() { "\n[${at(s.start)}] ${s.text}\n" } else { "\n[${at(s.start)}] **$who:** ${s.text}\n" })
+    }
+    out
+}
+
+// ---- Rules --------------------------------------------------------------------------------------------
+
+const RATE: f64 = 16000.0
+/// Drop-outs from this length on are told, in samples.
+const STALL: u64 = 80000
+
+/// Warnings for one track, from "missing at length at length ..." in samples.
+pub fn stalls(track: str, gaps: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: Vec<u64> = []
+    for part in gaps.split(" ") { if !part.is_empty() { n.push(std.num.parse_u64(part) ?? 0) } }
+    let i: u64 = 1
+    while i + 1 < n.len() {
+        if n[i + 1] >= STALL {
+            out.push("$track dropped out for ${(n[i + 1].to_f64() / RATE).round().to_u64()} s at ${clock(n[i].to_f64() / RATE)} (audio device change?). That part is silent.")
+        }
+        i += 2
+    }
+    if !n.is_empty() && n[0] >= STALL { out.push("$track stopped recording ${clock(n[0].to_f64() / RATE)} before the end of the meeting.") }
+    out
+}
+
+/// Minutes that fit on the disk; the raw sound takes 32 kB a second for each track.
+pub fn minutes(free: u64, tracks: u64) -> u64 { free / (32000 * 60 * std.num.max(1, tracks)) }
+/// Too little to begin, and little enough to say so.
+pub const REFUSE: u64 = 10
+pub const WARN: u64 = 120
+
+/// Letters and digits only, in lower case, to compare words of two recordings.
+priv fn key(word: str) -> str {
+    let out = ""
+    for c in word.lower().chars() {
+        let letter = (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 0xC0 && !(c >= 0x2000 && c <= 0x2BFF) && !(c >= 0x3000 && c <= 0x303F) && !(c >= 0xFF00 && c <= 0xFF0F))
+        if letter { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// Most of the words were heard from the other apps at the same time: the speakers, picked up by the microphone.
+priv fn echo(mic: Segment, system: Vec<Segment>) -> bool {
+    let heard: Set<str> = Set.new()
+    let any = false
+    for s in system {
+        if s.end + 1.5 <= mic.start || s.start - 1.5 >= mic.end { continue }
+        any = true
+        for w in s.text.split_whitespace() { let _ = heard.insert(key(w)) }
+    }
+    if !any { return false }
+    let all: u64 = 0
+    let shared: u64 = 0
+    for w in mic.text.split_whitespace() {
+        let k = key(w)
+        if k.is_empty() { continue }
+        all += 1
+        if heard.contains(k) { shared += 1 }
+    }
+    all == 0 || shared.to_f64() / all.to_f64() >= 0.6
+}
+
+/// Both tracks as one conversation in order of time, without empty parts and echoes.
+pub fn merge(move parts: Vec<Segment>) -> Transcript {
+    let system: Vec<Segment> = []
+    let out: Vec<Segment> = []
+    for p in parts {
+        let text = p.text.trim()
+        if !text.is_empty() && p.source == "system" { system.push(Segment { text: move text, ..p.clone() }) }
+    }
+    for p in parts {
+        let text = p.text.trim()
+        if text.is_empty() || p.source == "system" { continue }
+        let s = Segment { text: move text, ..p.clone() }
+        if !echo(s, system) { out.push(move s) }
+    }
+    for s in system { out.push(s.clone()) }
+    // Me before Others at the same moment.
+    out.sort_by { a, b => if a.start < b.start { Ordering.Less } else { if a.start > b.start { Ordering.Greater } else { a.source.cmp(b.source) } } }
+    Transcript { segments: move out }
+}
+
+/// `AGENTS.md` in the data folder, for programs that look at the files.
+pub fn readme(folder: str, tool: str) -> str {
+    """
+    # MacWispr data (for AI agents)
+
+    This folder holds MacWispr's local dictation history and meeting recordings.
+    Everything is read-only for agents: do not edit or delete files here unless the user asks.
+
+    ## Command-line tool
+
+    `$tool` (also `macwispr` on PATH if the user installed it from MacWispr → Meetings).
+
+    ```
+    macwispr history [--limit N] [--since 7d|24h|2026-10-01] [--search TEXT] [--json]
+    macwispr meetings [--limit N] [--json]
+    macwispr meeting <id|latest> [--json] [--files]
+    macwispr search <TEXT> [--limit N] [--json]
+    macwispr paths
+    macwispr mcp          # MCP server over stdio
+    ```
+
+    MCP config: `{"mcpServers": {"macwispr": {"command": "$tool", "args": ["mcp"]}}}`
+
+    ## Files
+
+    - `history.json` — dictations, newest first. Fields: `id`, `text`, `timestamp` (ISO 8601), `duration` (seconds of audio), `wordCount`.
+    - `Meetings/<yyyy-MM-dd_HHmmss>/` — one folder per meeting:
+      - `meeting.json` — title, `startedAt`, `durationSeconds`, `status` (recording | processing | done | failed | interrupted), sources.
+      - `transcript.md` — readable transcript with `[hh:mm:ss]` timestamps. "Me" = microphone, "Others" = system audio from other apps.
+      - `transcript.json` — `segments[]` with `start`/`end` seconds, `source` (microphone | system), `text`.
+      - `audio.m4a` — microphone and system audio mixed. `mic.m4a` / `system.m4a` — each side alone.
+      - `mic.pcm` / `system.pcm` — raw 16 kHz mono 16-bit PCM, only while recording or processing.
+
+    Data root: `$folder`
+    """
+}
+
+/// The configuration that the agents panel shows.
+pub fn mcp(tool: str) -> str { "{\n  \"mcpServers\": {\n    \"macwispr\": { \"command\": \"$tool\", \"args\": [\"mcp\"] }\n  }\n}" }
+
+// ---- Tests ----------------------------------------------------------------------------------------------
+
+priv fn part(start: f64, end: f64, source: str, text: str) -> Segment { Segment { start: start, end: end, source: source.clone(), text: text.clone() } }
+priv fn sample() -> Meta {
+    Meta { id: "2026-12-26_140509", title: "Meeting \"A/B\"", startedAt: "2026-12-26T14:05:09Z", durationSeconds: 65.5, recordMicrophone: true, recordSystemAudio: true }
+}
+
+test "a meeting file from 1.4 is read, and written the same way" {
+    let file = """
+        {
+          "durationSeconds" : 65.5,
+          "endedAt" : "2026-12-26T14:06:14Z",
+          "id" : "2026-12-26_140509",
+          "model" : "Cohere Nano",
+          "recordMicrophone" : true,
+          "recordSystemAudio" : false,
+          "segmentCount" : 2,
+          "startedAt" : "2026-12-26T14:05:09Z",
+          "status" : "done",
+          "title" : "Plans",
+          "warnings" : [
+            "One",
+            "Two"
+          ],
+          "wordCount" : 12
+        }
+        """
+    let .Some(m) = read(file) else { assert false; return }
+    assert m.state() == .Done
+    assert m.wordCount == 12
+    assert m.error is .None
+    assert write(m) == file.trim()
+}
+
+test "a damaged or strange meeting is left alone" {
+    assert read("{") is .None
+    assert read("{\"id\":\"x\"}") is .None
+    assert read(write(sample()).replace("recording\"", "paused\"")) is .None
+}
+
+test "a warning is added once" {
+    let m = sample()
+    assert m.warn("silent")
+    assert !m.warn("silent")
+    assert write(m).contains("\"warnings\" : [\n    \"silent\"\n  ]")
+}
+
+test "the transcript goes to a file and back" {
+    let t = Transcript { segments: [part(1.5, 3.0, "system", "a \"b\"")] }
+    assert read_transcript(write_transcript(t)) == .Some(t)
+    assert read_transcript(write_transcript(Transcript { segments: [] })) == .Some(Transcript { segments: [] })
+}
+
+test "speakers are named only when there are two" {
+    let t = Transcript { segments: [part(1.5, 3.0, "microphone", "Hello."), part(3661.0, 3662.0, "system", "Hi.")] }
+    let m = sample()
+    assert plain(m, t) == "[00:00:01] Me: Hello.\n\n[01:01:01] Others: Hi."
+    assert markdown(m, t).ends_with("- Speakers: Me = microphone, Others = system audio (other apps)\n\n[00:00:01] **Me:** Hello.\n\n[01:01:01] **Others:** Hi.\n")
+    m.recordSystemAudio = false
+    assert plain(m, t).starts_with("[00:00:01] Hello.")
+}
+
+test "speakers picked up by the microphone are dropped" {
+    let t = merge([
+        part(0.0, 4.0, "microphone", "the budget is final, we think"),
+        part(10.0, 12.0, "microphone", "I agree with that"),
+        part(20.0, 21.0, "microphone", "  "),
+        part(0.5, 4.0, "system", "The budget is final. We think so!"),
+        part(9.0, 10.0, "system", "Any questions?"),
+    ])
+    assert t.segments.len() == 3
+    assert t.segments[0].source == "system"
+    assert t.segments[1].text == "Any questions?"
+    assert t.segments[2].text == "I agree with that"
+}
+
+test "drop-outs are told from five seconds on" {
+    assert stalls("Microphone", "").is_empty()
+    assert stalls("Microphone", "100 0 79999").is_empty()
+    let w = stalls("Microphone", "160000 960000 96000")
+    assert w[0] == "Microphone dropped out for 6 s at 1:00 (audio device change?). That part is silent."
+    assert w[1] == "Microphone stopped recording 0:10 before the end of the meeting."
+}
+
+test "times and disk space" {
+    assert clock(65.4) == "1:05"
+    assert clock(3725.0) == "1:02:05"
+    assert at(3725.9) == "01:02:05"
+    assert minutes(38400000, 2) == 10
+}

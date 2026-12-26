@@ -48,16 +48,59 @@ pub fn week(entries: [Entry], now: f64, utc_offset: f64) -> Stats {
 }
 
 /// Seconds saved compared with typing the same words; never negative.
-pub fn saved(s: Stats) -> f64 {
-    let typing = s.words.to_f64() / TYPING_WPM * 60.0
+pub fn saved(s: Stats) -> f64 { saved_at(s, TYPING_WPM) }
+
+/// The same for somebody who types `wpm` words a minute.
+pub fn saved_at(s: Stats, wpm: f64) -> f64 {
+    let typing = s.words.to_f64() / std.f64.max(1.0, wpm) * 60.0
     if typing > s.seconds { typing - s.seconds } else { 0.0 }
 }
 
-/// "2h 5m", "14m", "38s".
+/// Everything Home shows, from one pass.
+pub struct Summary {
+    pub week: Stats
+    pub all: Stats
+    /// Words of the last seven days, today last.
+    pub days: Vec<u64>
+    /// Days in a row with a dictation, up to today or yesterday.
+    pub streak: u64 = 0
+}
+
+/// `days`: the local day of every entry, `today` the current one, both counted from 1970.
+pub fn summary(entries: [Entry], days: [i64], today: i64) -> Summary {
+    let s = Summary { week: Stats {}, all: Stats {}, days: Vec.filled<u64>(7, 0) }
+    let active: Set<i64> = Set.new()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let n = if e.wordCount > 0 { e.wordCount } else { words(e.text) }
+        s.all.words += n
+        s.all.seconds += e.duration
+        s.all.count += 1
+        let _ = active.insert(days[i])
+        let back = today - days[i]
+        if back < 0 || back > 6 { continue }
+        s.week.words += n
+        s.week.seconds += e.duration
+        s.week.count += 1
+        s.days[6 - back.to_u64()] += n
+    }
+    let day = if active.contains(today) { today } else { today - 1 }
+    while active.contains(day) { s.streak += 1; day -= 1 }
+    s
+}
+
+/// Words a minute while speaking, once there is enough to tell.
+pub fn speed(s: Stats) -> Option<u64> {
+    let minutes = s.seconds / 60.0
+    if minutes <= 0.05 { return .None }
+    .Some((s.words.to_f64() / minutes).round().to_u64())
+}
+
+/// "2h 5m", "14m 20s", "38s".
 pub fn duration(seconds: f64) -> str {
-    let t = seconds.to_u64()
+    let t = seconds.round().to_u64()
     if t >= 3600 { return "${t / 3600}h ${t % 3600 / 60}m" }
-    if t >= 60 { return "${t / 60}m" }
+    if t >= 60 { return "${t / 60}m ${t % 60}s" }
     "${t}s"
 }
 
@@ -119,6 +162,35 @@ pub fn insert(file: str, e: Entry) -> str fails { std.Malformed } {
     if all.is_empty() { return "[$added]" }
     let last = if all.len() < MOST { all.len() } else { MOST - 1 }
     "[$added,${file[all[0].0..all[last - 1].1]}]"
+}
+
+/// Which element has this id.
+priv fn find(file: str, all: Vec<(u64, u64)>, id: str) -> Option<u64> {
+    for i in 0..all.len() {
+        if (try std.json.decode<Entry>(file[all[i].0..all[i].1])) is .Ok(e) && e.id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The file without one dictation; every other entry keeps its exact bytes. Nothing when it is not there or the file is
+/// damaged: then the file must stay as it is.
+pub fn remove(file: str, id: str) -> Option<str> {
+    let all = elements(file) ?? []
+    let .Some(i) = find(file, all, id) else { return .None }
+    let last = all.len() - 1
+    if last == 0 { return .Some("[]") }
+    if i == 0 { return .Some("[${file[all[1].0..all[last].1]}]") }
+    if i == last { return .Some("[${file[all[0].0..all[i - 1].1]}]") }
+    .Some("[${file[all[0].0..all[i - 1].1]},${file[all[i + 1].0..all[last].1]}]")
+}
+
+/// The file with a corrected text and its new word count. The same promise as `remove`.
+pub fn correct(file: str, id: str, text: str) -> Option<str> {
+    let all = elements(file) ?? []
+    let .Some(i) = find(file, all, id) else { return .None }
+    let .Ok(old) = (try std.json.decode<Entry>(file[all[i].0..all[i].1])) else { return .None }
+    let new = std.json.encode(Entry { duration: old.duration, id: old.id.clone(), text: text.trim(), timestamp: old.timestamp.clone(), wordCount: words(text) })
+    .Some("${file[..all[i].0]}$new${file[all[i].1..]}")
 }
 
 /// The entries that can be read; a damaged one never hides the others.
@@ -192,9 +264,44 @@ test "time saved is never negative" {
     assert saved(Stats { words: 1, seconds: 60.0, count: 1 }) == 0.0
 }
 
+test "the summary counts days, the week and the streak" {
+    let entries: Vec<Entry> = [sample("a", 0.0, 6.0, "one two"), sample("b", 0.0, 6.0, "three"), sample("c", 0.0, 6.0, "four five six"), sample("d", 0.0, 6.0, "old")]
+    let s = summary(entries, [100, 100, 99, 93], 100)
+    assert s.all.words == 7
+    assert s.week.count == 3
+    assert s.week.words == 6
+    assert s.days[6] == 3
+    assert s.days[5] == 3
+    assert s.days[0] == 0
+    assert s.streak == 2
+    assert speed(s.week) == .Some(20)
+    // Nothing yet today does not end a streak; a day without anything does.
+    assert summary(entries, [99, 99, 98, 93], 100).streak == 2
+    assert summary(entries, [98, 98, 97, 93], 100).streak == 0
+    assert speed(Stats {}) is .None
+}
+
+test "deleting or correcting one dictation leaves the others as they are" {
+    let a = r#"{"duration":3.25,"id":"A","text":"say \"hi\"","timestamp":"2026-10-01T08:00:00Z","wordCount":2}"#
+    let b = r#"{"id":"B","new":1}"#
+    let c = r#"{"duration":1, "id":"C","text":"last","timestamp":"2026-09-01T08:00:00Z","wordCount":1}"#
+    let file = "[$a, $b,$c]"
+    assert remove(file, "A") == .Some("[$b,$c]")
+    assert remove(file, "C") == .Some("[$a, $b]")
+    assert remove("[$a,$c,$b]", "C") == .Some("[$a,$b]")
+    assert remove("[$a]", "A") == .Some("[]")
+    assert remove(file, "Z") is .None
+    assert remove("[{\"id\":", "A") is .None
+    let new = correct(file, "A", " say \"hello\" there ") ?? ""
+    assert new.contains(", $b,$c]")
+    assert parse(new)[0].text == "say \"hello\" there"
+    assert parse(new)[0].wordCount == 3
+    assert parse(new)[0].duration == 3.25
+}
+
 test "durations and ages read naturally" {
     assert duration(38.0) == "38s"
-    assert duration(860.0) == "14m"
+    assert duration(860.0) == "14m 20s"
     assert duration(7500.0) == "2h 5m"
     assert ago(100.0, 110.0) == "just now"
     assert ago(0.0, 7200.0) == "2 h ago"
