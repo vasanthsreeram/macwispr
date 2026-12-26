@@ -17,6 +17,34 @@
     <language>en</language>
 
     <item>
+      <title>MacWispr 1.5.0</title>
+      <link>https://github.com/vasanthsreeram/macwispr/releases/tag/v1.5.0</link>
+      <sparkle:version>1.5.0</sparkle:version>
+      <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Sat, 26 Dec 2026 17:26:13 -0000</pubDate>
+      <description><![CDATA[
+        <h2>MacWispr 1.5.0</h2>
+<p><strong>This version writes English.</strong> For another language, stay on 1.4.0 or get it again from <a href="https://github.com/vasanthsreeram/macwispr/releases/tag/v1.4.0">GitHub</a>.</p>
+<ul>
+  <li><strong>A new, much smaller app</strong>: about 1.2 MB to download instead of 59 MB.</li>
+  <li><strong>Faster to react</strong>: the recording window and the words appear sooner.</li>
+  <li><strong>The last word stays</strong>, also when you let go while speaking.</li>
+  <li><strong>Press again at once</strong>, before the last text is there.</li>
+  <li><strong>One speech model</strong>: Cohere Nano. If you do not have it yet, MacWispr asks before it downloads 473 MB.</li>
+  <li>Your history, meetings, settings and shortcut stay.</li>
+  <li><strong>Not in this version</strong>: the actions for Apple's Shortcuts app, Parakeet Redux, usage data, leaderboard counts, and saving audio for debugging.</li>
+</ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/vasanthsreeram/macwispr/releases/download/v1.5.0/MacWispr-1.5.0-macos-arm64.zip"
+        length="1201563"
+        type="application/octet-stream"
+        sparkle:edSignature="E4+ball4fM1R9Fz7mzwqItzYkezJz6jhAXx8SK2DlXgAvt1kl6JWgak8DAC19B/omysqbvNcybTOzA1ejuDTCw=="
+      />
+    </item>
+
+    <item>
       <title>MacWispr 1.4.0</title>
       <link>https://github.com/vasanthsreeram/macwispr/releases/tag/v1.4.0</link>
       <sparkle:version>1.4.0</sparkle:version>
