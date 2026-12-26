@@ -330,6 +330,7 @@ void ge_p3_tobytes(unsigned char *s, const ge_p3 *h) {
 }
 
 
+#ifdef MW_UPDATE_TEST
 static unsigned char equal(signed char b, signed char c) {
     unsigned char ub = b;
     unsigned char uc = c;
@@ -432,6 +433,7 @@ void ge_scalarmult_base(ge_p3 *h, const unsigned char *a) {
         ge_p1p1_to_p3(h, &r);
     }
 }
+#endif
 
 
 /*

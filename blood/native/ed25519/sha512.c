@@ -12,6 +12,32 @@
 #include "fixedint.h"
 #include "sha512.h"
 
+#ifdef __APPLE__
+int sha512_init(sha512_context *md) {
+    return CC_SHA512_Init(&md->cc) ? 0 : -1;
+}
+
+int sha512_update(sha512_context *md, const unsigned char *in, size_t inlen) {
+    while (inlen > 0) {
+        CC_LONG chunk = inlen > 0x40000000u ? 0x40000000u : (CC_LONG)inlen;
+        if (!CC_SHA512_Update(&md->cc, in, chunk)) return -1;
+        in += chunk;
+        inlen -= chunk;
+    }
+    return 0;
+}
+
+int sha512_final(sha512_context *md, unsigned char *out) {
+    return CC_SHA512_Final(out, &md->cc) ? 0 : -1;
+}
+
+int sha512(const unsigned char *message, size_t message_len, unsigned char *out) {
+    sha512_context ctx;
+    if (sha512_init(&ctx) || sha512_update(&ctx, message, message_len) || sha512_final(&ctx, out)) return -1;
+    return 0;
+}
+#else
+
 /* the K array */
 static const uint64_t K[80] = {
     UINT64_C(0x428a2f98d728ae22), UINT64_C(0x7137449123ef65cd), 
@@ -273,3 +299,4 @@ int sha512(const unsigned char *message, size_t message_len, unsigned char *out)
     if ((ret = sha512_final(&ctx, out))) return ret;
     return 0;
 }
+#endif
