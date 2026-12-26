@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build.sh <folder>: the reference programs, made from 1.4's own sources.
-#   hudref      frame by frame; hudlive   as shipped, for timing; sparkref  particles with set time and dice
+#   hudref  frame by frame    hudlive  as shipped, for timing
 set -euo pipefail
 cd "$(dirname "$0")"
 W="$1" SRC="$(cd ../../../Sources && pwd)"
@@ -17,7 +17,5 @@ grep -q 'Log.add("ease' "$W/src/HUD.swift"
 F=(-O -swift-version 5 -suppress-warnings)
 swiftc "${F[@]}" "$W/src/HUD.swift" "$W/src/Overlay.swift" seeded.swift stubs.swift main.swift -o "$W/hudref" & A=$!
 swiftc "${F[@]}" "$SRC/ListeningHUDController.swift" "$SRC/ParticleTextOverlay.swift" stubs.swift main.swift -o "$W/hudlive" & B=$!
-cp sparks.swift "$W/src/main.swift"
-swiftc "${F[@]}" "$W/src/Overlay.swift" seeded.swift "$W/src/main.swift" -o "$W/sparkref" & C=$!
-wait $A; wait $B; wait $C
-ls -la "$W/hudref" "$W/hudlive" "$W/sparkref"
+wait $A; wait $B
+ls -la "$W/hudref" "$W/hudlive"

@@ -138,12 +138,11 @@ priv fn draw(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     }
     let island = s.hud.look == .Island
     let (w, h) = window(s, now)
-    macwispr.hud.tick(mut s.hud, w, h, now)
     macwispr.paint.Paint.begin(0)
     macwispr.hud.draw(s.hud, w, now)
     macwispr.paint.Paint.end()
     if s.fade_from is .Some(from) {
-        let x = std.f64.clamp((now - from - 0.22) / 0.18, 0.0, 1.0)
+        let x = std.f64.clamp((now - from - 0.14) / 0.18, 0.0, 1.0)
         Host.hud_alpha(x * x * (3.0 - 2.0 * x))
         if x >= 1.0 { s.fade_from = .None }
     }
@@ -339,10 +338,8 @@ priv fn land(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
         let (w, h) = window(s, now)
         let from = macwispr.hud.pieces(s.hud, it.0, (x, y), w, h, now)
         let island = s.hud.look == .Island
-        let area = macwispr.particles.join(macwispr.particles.around(from), to)
-        macwispr.particles.Sparks.fly(macwispr.particles.flying(from, to, mut s.hud.dice), now, if island { 1 } else { 0 },
-            area.x - 60.0, area.y - 60.0, area.w + 120.0, area.h + 120.0)
-        // Let the melting text leave before "Done" shows in the same place.
+        macwispr.particles.send(from, to, macwispr.particles.style(setting("cursorAnimation") ?? "calm"), island, now, mut s.hud.dice)
+        // Let the text leave before "Done" shows in the same place.
         if !island { s.fade_from = .Some(now); Host.hud_alpha(0.0) }
     }
     done(mut s, "${macwispr.history.words(it.0)}w · ${macwispr.dictation.took(it.1)}", now)
@@ -370,7 +367,6 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, m
         2 => if s.phase == .Recording && !toggles() { stop(mut s, now) }
         3 => if s.phase == .Recording {
             Host.record_cancel()
-            macwispr.particles.Sparks.stop_forming()
             s.phase = .Ready
             Host.set_icon(0)
             s.close_at = .Some(now)

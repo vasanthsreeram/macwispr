@@ -29,10 +29,8 @@ pub struct Word {
     pub shown: macwispr.motion.Value
     /// When `shown` starts; at most the time of the next update.
     pub reveal_at: f64
-    /// Forms out of particles from this time on, instead of fading in.
-    pub sparks_at: Option<f64> = .None
-    /// Its particles are on their way.
-    pub sparked: bool = false
+    /// Fades in softly, without the first faint copy that 1.4 shows at once.
+    pub soft: bool = false
 }
 
 pub struct Hud {
@@ -65,7 +63,7 @@ pub struct Hud {
     line_h: f64 = 17.0
     /// "Tinted" glass: a little of the accent colour.
     pub tinted: bool = false
-    /// Words form out of particles instead of fading in.
+    /// The cursor animation is on: words arrive softly and leave for the cursor.
     pub sparks: bool = false
     dice: macwispr.particles.Dice = macwispr.particles.Dice { state: 1 }
     is_open: bool = false
@@ -127,7 +125,7 @@ pub fn tokens(text: str) -> Vec<str> {
 }
 
 /// A new draft. Words that stay keep their place; the new tail fades in one after another.
-pub fn say(mut h: Hud, text: str, now: f64) needs { Drawing } {
+pub fn say(mut h: Hud, text: str, now: f64) needs { macwispr.paint.Paint } {
     let incoming = tokens(text)
     let shared: u64 = 0
     while shared < incoming.len() && shared < h.words.len() && same(h.words[shared].text, incoming[shared]) { shared += 1 }
@@ -136,7 +134,7 @@ pub fn say(mut h: Hud, text: str, now: f64) needs { Drawing } {
     let fresh: u64 = 0
     let heavy = incoming.len() - shared > 12
     for i in shared..incoming.len() { if !is_cjk(std.text.decode_char(incoming[i], 0).c) { heavy = false } }
-    // With particles a whole update lands within about a third of a second, however long it is.
+    // With the animation on, a whole update lands within about a third of a second, however long it is.
     let arriving: u64 = 0
     for i in 0..incoming.len() {
         let here = i < old.len() && same(old[i].text, incoming[i])
@@ -154,11 +152,10 @@ pub fn say(mut h: Hud, text: str, now: f64) needs { Drawing } {
         } else {
             // One word every 54 ms; three signs every 26 ms in a long Chinese tail.
             let turn = if heavy { (fresh / 3).to_f64() * 0.026 } else { fresh.to_f64() * 0.054 }
-            let sparks_at = now + 0.024 + place.to_f64() * step
+            let reveal = if h.sparks { now + 0.012 + place.to_f64() * step } else { now + 0.012 + turn }
             place += 1
-            let reveal = if h.sparks { sparks_at + macwispr.particles.FORMING } else { now + 0.012 + turn }
             let w = Word { id: h.next_id, text: incoming[i].clone(), in_flow: macwispr.motion.still(0.0), shown: macwispr.motion.still(0.0), reveal_at: reveal }
-            if h.sparks { w.sparks_at = .Some(sparks_at) }
+            w.soft = h.sparks
             macwispr.motion.go(mut w.in_flow, 1.0, REFLOW, now)
             macwispr.motion.go(mut w.shown, 1.0, FADE, reveal)
             h.next_id += 1
@@ -166,35 +163,12 @@ pub fn say(mut h: Hud, text: str, now: f64) needs { Drawing } {
             h.words.push(move w)
         }
     }
-    for o in old {
-        let kept = false
-        for w in h.words { if w.id == o.id { kept = true } }
-        if o.sparked && !kept { macwispr.particles.Sparks.drop(o.id) }
-    }
     flow(mut h)
     resize(mut h, now)
 }
 
 /// Where the text column begins in a window `w` points wide, and the line above which words are hidden.
 priv fn column(h: Hud, w: f64) -> (f64, f64) { if h.look == .Island { ((w - LIVE_W) / 2.0, h.notch_h) } else { (0.0, 0.0) } }
-
-/// Starts the particles of words whose turn has come, and keeps the others aimed at their word.
-pub fn tick(mut h: Hud, w: f64, tall: f64, now: f64) needs { Drawing } {
-    let (left, top) = column(h, w)
-    let up = macwispr.motion.at(h.scroll, now)
-    for i in 0..h.words.len() {
-        let .Some(start) = h.words[i].sparks_at else { continue }
-        if now < start || now > start + 1.0 { continue }
-        let x = left + 14.0 + h.words[i].x
-        let y = top + 12.0 + h.words[i].y - up
-        if h.words[i].sparked { macwispr.particles.Sparks.move_to(h.words[i].id, x, y); continue }
-        h.words[i].sparked = true
-        let mid = y + h.line_h / 2.0
-        if mid < top || mid > tall { continue }
-        let p = macwispr.particles.forming(h.words[i].text, mut h.dice)
-        macwispr.particles.Sparks.form(h.words[i].id, p, start, x, y, if h.look == .Island { 1 } else { 0 })
-    }
-}
 
 /// The words that can be seen, in screen points, for the flight to the cursor. `at` is the window's top left.
 pub fn pieces(h: Hud, text: str, at: (f64, f64), w: f64, tall: f64, now: f64) -> Vec<macwispr.particles.Piece> needs { macwispr.paint.Paint } {
@@ -419,13 +393,11 @@ priv fn words(h: Hud, x: f64, y: f64, now: f64) needs { macwispr.paint.Paint } {
     for w in h.words {
         let p = macwispr.motion.at(w.shown, now)
         let there = unit(macwispr.motion.at(w.in_flow, now))
-        if w.sparks_at.is_some() {
-            if p > 0.0 { macwispr.paint.Paint.text(std.bytes.of_str(w.text), x + 14.0 + w.x, y + 12.0 + w.y - up, 14.0, WORD, macwispr.paint.PRIMARY, there * p) }
-            continue
-        }
-        let alpha = there * (0.18 + 0.82 * p)
+        let least = if w.soft { 0.0 } else { 0.18 }
+        let rise = if w.soft { 3.0 } else { 4.0 }
+        let alpha = there * (least + (1.0 - least) * p)
         if p < 1.0 { macwispr.paint.Paint.push(0.0, 0.0, 1.0, 0.5 * (1.0 - p)) }
-        macwispr.paint.Paint.text(std.bytes.of_str(w.text), x + 14.0 + w.x, y + 12.0 + w.y - up + 4.0 * (1.0 - p), 14.0, WORD, macwispr.paint.PRIMARY, alpha)
+        macwispr.paint.Paint.text(std.bytes.of_str(w.text), x + 14.0 + w.x, y + 12.0 + w.y - up + rise * (1.0 - p), 14.0, WORD, macwispr.paint.PRIMARY, alpha)
         if p < 1.0 { macwispr.paint.Paint.pop() }
     }
 }

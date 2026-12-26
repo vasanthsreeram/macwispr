@@ -1,6 +1,7 @@
 # MacWispr in Blood compared with 1.4.0
 
 What a user of 1.4.0 has, and where the Blood app stands. **Same**: ported and checked. **Open**: not ported yet.
+**Changed on request**: Vas asked for something else.
 **Dropped**: will not come, with the reason. The preview cannot replace 1.4.0 until nothing below is open.
 
 ## Try it
@@ -18,22 +19,19 @@ Difference per pixel, 0 to 255, averaged over the frames. "Visible" is the share
 
 | 1.4.0 | State | Frames | Mean | Visible |
 |---|---|---:|---:|---:|
-| Classic, light | Same | 305 | 0.44 | 0.26 % |
+| Classic, light | Same | 305 | 0.45 | 0.26 % |
 | Classic, dark | Same | 305 | 0.22 | 0.27 % |
-| Classic, tinted glass, dark | Same | 305 | 0.98 | 0.30 % |
-| Classic, words made of particles | Same | 305 | 0.29 | 0.18 % |
-| Island | Same | 273 | 0.23 | 0.30 % |
-| Island, words made of particles | Same | 270 | 0.16 | 0.24 % |
+| Classic, tinted glass, dark | Same | 305 | 0.98 | 0.29 % |
+| Island | Same | 269 | 0.16 | 0.24 % |
 | Mini | Same | 305 | 0.14 | 0.07 % |
-| Particles forming words and flying to the cursor, light and dark | Same | 93 each | 0.0001 | 0.0001 % |
+| Particles forming words and flying to the cursor | Changed on request | | | |
 | Moving waveform | Same | in all of the above | | |
 | Problem banner, all seven messages, light and dark | Same layout | 2 pictures | | see below |
 
 macOS 26 glass: 1.4.0 never uses it. "Tinted" is the ordinary material with 18 % of the accent colour, and so it is here.
 
 How it is measured: `tools/reference` runs 1.4's own controller, views and particle code through one dictation and saves every frame with its time and
-every microphone level. The Blood app draws the same moments with the same levels, and `tools/compare.sh` compares the pixels. For the particles, the clock and
-the random numbers of the original are replaced by repeatable ones; nothing else.
+every microphone level. The Blood app draws the same moments with the same levels, and `tools/compare.sh` compares the pixels.
 
 * Each window frame is compared with seven drawings, 8 ms apart, and the closest counts, because SwiftUI starts its animations up to 48 ms after the
   event. The steady delay is therefore measured on its own, below.
@@ -43,6 +41,26 @@ the random numbers of the original are replaced by repeatable ones; nothing else
 * The banner's pictures from 1.4 show greyed text and a grey background, because its picture tool draws inactive windows. Position, size and wrapping are the same
   by eye; there is no meaningful number.
 * Only English text was compared. Chinese and Japanese use the same rules but have no recording.
+
+### Words settling at the cursor (changed on request)
+
+1.4's blue particles were too much. The first port matched them (mean difference 0.0001, commit 3a60dd7); this replaces them.
+
+| | 1.4.0 | Now ("calm") |
+|---|---|---|
+| New words in the window | Swirl together from blue dots | Fade in with a slight blur and a drift of 3 pt; no dots |
+| Dots to the cursor | Up to 7,000, growing to almost 4x, with a shine | At most 700, all the same size |
+| Colour | Shades of the accent colour | The text's colour with a fifth of the accent colour |
+| Strongest | Opaque until 86 % of the way | 40 %, soft in and out, gone after 75 % |
+| Path | Drops first, then five strands up to 110 pt apart | One shallow curve, 10 pt apart at most |
+| Time | 0.78 s | 0.35 s |
+
+Two more to choose from, for now with `defaults write com.vasanthsreeram.macwispr.blood cursorAnimation quiet` or `glide`: half as many dots and fainter, or no dots, where the
+text itself blurs and sinks a little towards the cursor. The setting "Particle animation" still turns it off, and so does Reduce Motion. The text is
+inserted before the animation starts. `snapshot film` and `tools/film.sh` make films of it.
+
+Graphics time per frame at 760 x 460 pt, 2x: 1.4 0.23 ms on average, calm 0.14, quiet 0.22, glide 0.28. All are far below the 16.7 ms of a frame, so the
+particles were not what made the app feel slow. The flight now takes 21 frames instead of 46.
 
 ### Delay
 

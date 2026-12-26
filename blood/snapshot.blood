@@ -1,8 +1,8 @@
 /// Development tool, not part of the app: draws the app's windows to PNG files, so they
 /// can be compared with 1.4 (tools/reference, tools/compare.m).
 ///   snapshot hud <times.txt> <out folder> <light|dark> <island|classic|mini>[p]
-///   snapshot sparks <out folder> <light|dark>
 ///   snapshot notices <out.png> <light|dark>
+///   snapshot film <out folder> <light|dark> <quiet|calm|glide>       one dictation into a text field, 60 pictures a second, in three layers
 namespace macwispr.snapshot
 
 const DRAFTS: [str; 4] = [
@@ -62,24 +62,55 @@ priv fn hud(a: Vec<str>) needs { std.sys.Fs, macwispr.hud.Drawing } fails { std.
     }
 }
 
-/// The script of tools/reference/sparks.swift.
-priv fn sparks(out: str, dark: u32) needs { macwispr.hud.Drawing } {
-    let dice = macwispr.particles.Dice { state: 42 }
-    let words: [str; 4] = ["Could", "you", "move", "everyone,"]
-    let xs: [f64; 4] = [14.0, 60.0, 91.0, 136.0]
-    for k in 0..130u64 {
+const FILM_TEXT: str = "Could you move the meeting to Thursday afternoon, and tell everyone the new room is upstairs"
+const FILM_W: f64 = 760.0
+const FILM_H: f64 = 460.0
+
+/// Layers a (page), b (recording window) and c (what flies); tools/film.sh puts them together.
+priv fn film(out: str, dark: u32, style: macwispr.particles.Style) needs { macwispr.hud.Drawing } {
+    let line_h = macwispr.paint.Paint.text_height(14.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED)
+    let h = macwispr.hud.new(.Island, 179.0, 32.0, line_h, .Some(7))
+    let left = (FILM_W - 420.0) / 2.0
+    let field = macwispr.particles.Box { x: 60.0, y: 372.0, w: 640.0, h: 28.0 }
+    // The recording window's corner is 0, 0 for everything that flies.
+    let to = macwispr.particles.Box { x: field.x + 8.0 - left, y: field.y + 5.0, w: 320.0, h: 18.0 }
+    let typed = false
+    h.timer = "0:00"
+    for k in 0..300u64 {
         let t = k.to_f64() / 60.0
-        for i in 0..4u64 {
-            if k == 2 + i * 2 { macwispr.particles.Sparks.form(i, macwispr.particles.forming(words[i], mut dice), t, xs[i], 12.0, 0) }
+        if k == 12 { macwispr.hud.open(mut h, t) }
+        for i in 0..4u64 { if k == 60 + i * 30 { macwispr.hud.say(mut h, DRAFTS[i], t) } }
+        if k % 2 == 0 && k < 186 {
+            if k % 4 == 0 { macwispr.hud.sample(mut h, 0.002 + 0.1 * std.f64.max(0.0, std.f64.sin(k.to_f64() * 0.23))) }
+            macwispr.hud.ease(mut h)
         }
-        if k == 20 { macwispr.particles.Sparks.move_to(2, 91.0, 34.0) }
-        if k == 60 {
-            let from: Vec<macwispr.particles.Piece> = []
-            for i in 0..4u64 { from.push(macwispr.particles.Piece { text: words[i].clone(), x: xs[i], y: 12.0, w: 40.0, h: 17.0 }) }
-            let to = macwispr.particles.Box { x: 300.0, y: 330.0, w: 260.0, h: 18.0 }
-            macwispr.particles.Sparks.fly(macwispr.particles.flying(from, to, mut dice), t, 0, 0.0, 0.0, 1.0, 1.0)
+        if k == 186 { h.phase = .Writing }
+        if k == 190 {
+            typed = true
+            let from = macwispr.hud.pieces(h, FILM_TEXT, (0.0, 0.0), 420.0, 181.0, t)
+            let dice = macwispr.particles.Dice { state: 42 }
+            macwispr.particles.send(from, to, style, true, t, mut dice)
+            macwispr.hud.finish(mut h, .Done, "", t)
         }
-        let _ = macwispr.particles.Sparks.png(t, -60.0, -60.0, 700.0, 500.0, 2.0, dark, std.bytes.of_str("$out/${four(k)}.png"))
+        if k == 256 { macwispr.hud.close(mut h, t) }
+        macwispr.paint.Paint.begin(0)
+        macwispr.paint.Paint.fill(0.0, 0.0, FILM_W, FILM_H, 0.0, 0.0, macwispr.paint.CONTROL, 1.0)
+        for i in 0..5u64 {
+            let y = 236.0 + i.to_f64() * 22.0
+            macwispr.paint.Paint.fill(60.0, y, if i == 4 { 260.0 } else { 600.0 - i.to_f64() * 23.0 }, 8.0, 4.0, 4.0, macwispr.paint.PRIMARY, 0.09)
+        }
+        macwispr.paint.Paint.stroke(field.x, field.y, field.w, field.h, 7.0, 1.0, macwispr.paint.PRIMARY, 0.22)
+        let shown = if typed { FILM_TEXT } else { "Message the team" }
+        macwispr.paint.Paint.text(std.bytes.of_str(shown), field.x + 8.0, field.y + 6.0, 13.0, 0, if typed { macwispr.paint.PRIMARY } else { macwispr.paint.TERTIARY }, 1.0)
+        macwispr.paint.Paint.end()
+        let _ = macwispr.paint.Paint.png(0, FILM_W, FILM_H, 2.0, dark, std.bytes.of_str("$out/a${four(k)}.png"))
+        macwispr.paint.Paint.begin(0)
+        macwispr.paint.Paint.push(left, 0.0, 1.0, 0.0)
+        if k < 280 { macwispr.hud.draw(h, 420.0, t) }
+        macwispr.paint.Paint.pop()
+        macwispr.paint.Paint.end()
+        let _ = macwispr.paint.Paint.png(0, FILM_W, FILM_H, 2.0, 1, std.bytes.of_str("$out/b${four(k)}.png"))
+        let _ = macwispr.particles.Sparks.png(t, -left, 0.0, FILM_W, FILM_H, 2.0, dark, std.bytes.of_str("$out/c${four(k)}.png"))
     }
 }
 
@@ -106,10 +137,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, s
             let _ = macwispr.paint.Paint.png(0, 400.0, 960.0, 2.0, if a[2] == "dark" { 1 } else { 0 }, std.bytes.of_str(a[1]))
             return 0
         }
-        if a.len() == 3 && a[0] == "sparks" {
-            // Nothing goes on the screen.
+        if a.len() == 4 && a[0] == "film" {
             let _ = macwispr.particles.Sparks.png(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0, std.bytes.of_str("${a[1]}/first.png"))
-            sparks(a[1], if a[2] == "dark" { 1 } else { 0 })
+            film(a[1], if a[2] == "dark" { 1 } else { 0 }, macwispr.particles.style(a[3]))
             return 0
         }
     }

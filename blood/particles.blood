@@ -1,5 +1,5 @@
-/// Particle text: new words gather out of particles, and the finished text streams to the cursor.
-/// Same motion as 1.4 (Sources/ParticleTextOverlay.swift); `native/sparks.m` draws it.
+/// The finished text settles at the cursor: a few faint dots, or the words themselves, on a short soft path.
+/// Calmer than 1.4 on request. `native/sparks.m` draws it.
 namespace macwispr.particles
 
 pub extern service Sparks {
@@ -7,22 +7,40 @@ pub extern service Sparks {
     fn available() -> u32 = "mw_sparks_available"
     /// Ink of `text` on a grid of one point, as x, y pairs from the top left of its line. Returns the pairs.
     fn ink(text: [u8], mut out: [f32]) -> u64 = "mw_sparks_ink"
-    /// A word on the recording window. `x`, `y` count from the window's top left.
-    fn form(id: u64, particles: [f32], started: f64, x: f64, y: f64, dark: u32) = "mw_sparks_form"
-    fn move_to(id: u64, x: f64, y: f64) = "mw_sparks_move"
-    fn drop(id: u64) = "mw_sparks_drop"
-    /// Text on its way to the cursor, in screen points, inside the box `x`, `y`, `w`, `h`.
-    fn fly(particles: [f32], started: f64, dark: u32, x: f64, y: f64, w: f64, h: f64) = "mw_sparks_fly"
-    fn stop_forming() = "mw_sparks_stop_forming"
+    /// Dots on their way to the cursor, in screen points, inside the box `x`, `y`, `w`, `h`. `dark`: they leave a dark card.
+    fn fly(dots: [f32], started: f64, seconds: f64, peak: f64, dark: u32, x: f64, y: f64, w: f64, h: f64) = "mw_sparks_fly"
+    /// The same with whole words, one per line of `text`.
+    fn glide(text: [u8], words: [f32], started: f64, seconds: f64, peak: f64, dark: u32, x: f64, y: f64, w: f64, h: f64) = "mw_sparks_glide"
     fn png(now: f64, x: f64, y: f64, w: f64, h: f64, scale: f64, dark: u32, path: [u8]) -> i32 = "mw_sparks_png"
 }
 
-/// From the first particle to a readable word.
-pub const FORMING: f64 = 0.42
-const WORD_MOST: u64 = 260
-const FLIGHT_MOST: u64 = 7000
-/// Floats of one particle: start, target, seed, delay, size.
-const FLOATS: u64 = 8
+/// How the text gets to the cursor (`cursorAnimation` in the settings).
+@derive(Copy, Eq, Show) pub enum Style { Quiet, Calm, Glide }
+
+pub fn style(saved: str) -> Style { match saved { "quiet" => .Quiet, "glide" => .Glide, _ => .Calm } }
+
+/// Everything that sets one style apart.
+@derive(Copy) pub struct Look {
+    pub most: u64
+    /// Radius of a dot, points.
+    pub size: f64
+    /// The strongest it gets, 0 to 1.
+    pub peak: f64
+    pub seconds: f64
+}
+
+pub fn look(s: Style) -> Look {
+    match s {
+        .Quiet => Look { most: 350, size: 0.9, peak: 0.28, seconds: 0.32 }
+        .Calm => Look { most: 700, size: 1.0, peak: 0.40, seconds: 0.35 }
+        .Glide => Look { most: 0, size: 0.0, peak: 0.40, seconds: 0.35 }
+    }
+}
+
+/// How much of the way whole words go.
+const GLIDE: f64 = 0.4
+/// Paths bend this much to either side at most, points.
+const SPREAD: f64 = 5.0
 
 @derive(Copy, Eq, Show) pub struct Box { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 
@@ -42,38 +60,13 @@ pub fn Dice.roll(mut d: Dice) -> f64 {
 
 priv fn between(mut d: Dice, lo: f64, hi: f64) -> f64 { lo + (hi - lo) * d.roll() }
 
-/// At most `WORD_MOST` ink positions of a word, picked at random.
-priv fn ink(text: str, mut d: Dice) -> Vec<(f32, f32)> needs { Sparks } {
+/// Ink positions of a word.
+priv fn ink(text: str) -> Vec<(f64, f64)> needs { Sparks } {
     let raw = Vec.filled<f32>(65536, 0.0)
     let n = Sparks.ink(std.bytes.of_str(text), mut raw)
-    let all: Vec<(f32, f32)> = []
-    for i in 0..n { all.push((raw[i * 2], raw[i * 2 + 1])) }
-    if n <= WORD_MOST { return all }
-    for i in 0..WORD_MOST {
-        let j = i + (d.roll() * (n - i).to_f64()).to_u64()
-        let kept = all[i]
-        all[i] = all[j]
-        all[j] = kept
-    }
-    all.slice(0, WORD_MOST)
-}
-
-/// Particles that swirl in from around the word and settle on its letters.
-pub fn forming(word: str, mut d: Dice) -> Vec<f32> needs { Sparks } {
-    let out: Vec<f32> = []
-    for p in ink(word, mut d) {
-        let angle = between(mut d, 0.0, 6.283185307179586)
-        let distance = 5.0 + 15.0 * d.roll().sqrt()
-        out.push((p.0.to_f64() + std.f64.cos(angle) * distance).to_f32())
-        out.push((p.1.to_f64() + std.f64.sin(angle) * distance * 0.6).to_f32())
-        out.push(p.0)
-        out.push(p.1)
-        out.push(d.roll().to_f32())
-        out.push(d.roll().to_f32())
-        out.push(between(mut d, 0.0, 0.12).to_f32())
-        out.push(1.25)
-    }
-    out
+    let all: Vec<(f64, f64)> = []
+    for i in 0..n { all.push((raw[i * 2].to_f64(), raw[i * 2 + 1].to_f64())) }
+    all
 }
 
 pub fn around(pieces: Vec<Piece>) -> Box {
@@ -88,28 +81,49 @@ pub fn join(a: Box, b: Box) -> Box {
     Box { x: x, y: y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y }
 }
 
-/// The words break up and stream to `to`. The left of the text lands at the cursor, the rest along its line.
-pub fn flying(pieces: Vec<Piece>, to: Box, mut d: Dice) -> Vec<f32> needs { Sparks } {
-    let from: Vec<(f64, f64)> = []
-    for p in pieces {
-        for q in ink(p.text, mut d) { from.push((p.x + q.0.to_f64(), p.y + q.1.to_f64())) }
-    }
-    let out: Vec<f32> = []
-    if from.is_empty() { return out }
-    let keep = FLIGHT_MOST.to_f64() / from.len().to_f64()
+/// Sends the words on their way.
+pub fn send(pieces: Vec<Piece>, to: Box, s: Style, dark: bool, now: f64, mut d: Dice) needs { Sparks } {
+    if pieces.is_empty() { return }
+    let l = look(s)
     let all = around(pieces)
-    for p in from {
-        if keep < 1.0 && d.roll() >= keep { continue }
+    let area = join(all, to)
+    let x = area.x - 16.0
+    let y = area.y - 16.0
+    let from: u32 = if dark { 1 } else { 0 }
+    if s == .Glide {
+        let text = ""
+        let words: Vec<f32> = []
+        // The text stays together: it sinks towards the cursor as one, and is gone before it is there.
+        let dx = (to.x - all.x) * GLIDE
+        let dy = (to.y - all.y) * GLIDE
+        for p in pieces {
+            text.push(p.text)
+            text.push("\n")
+            for v in [p.x, p.y, p.x + dx, p.y + dy, 0.0, 0.0] { words.push(v.to_f32()) }
+        }
+        Sparks.glide(std.bytes.of_str(text), words, now, l.seconds, l.peak, from, x, y, area.w + 32.0, area.h + 32.0)
+        return
+    }
+    let dots = settling(pieces, to, l, mut d)
+    Sparks.fly(dots, now, l.seconds, l.peak, from, x, y, area.w + 32.0, area.h + 32.0)
+}
+
+/// Dots from the letters to the line at the cursor: start, target, bend, delay, size, 0.
+priv fn settling(pieces: Vec<Piece>, to: Box, l: Look, mut d: Dice) -> Vec<f32> needs { Sparks } {
+    let from: Vec<(f64, f64)> = []
+    for p in pieces { for q in ink(p.text) { from.push((p.x + q.0, p.y + q.1)) } }
+    let all = around(pieces)
+    let out: Vec<f32> = []
+    let left = l.most
+    for i in 0..from.len() {
+        // Every letter keeps its share of the dots.
+        if left == 0 { break }
+        if d.roll() * (from.len() - i).to_f64() >= left.to_f64() { continue }
+        left -= 1
+        let p = from[i]
         let across = (p.0 - all.x) / std.f64.max(1.0, all.w)
-        out.push(p.0.to_f32())
-        out.push(p.1.to_f32())
-        out.push((to.x + across * to.w + between(mut d, -2.0, 2.0)).to_f32())
-        out.push((to.y + to.h / 2.0 + between(mut d, -0.5, 0.5) * std.f64.min(18.0, to.h)).to_f32())
-        out.push(d.roll().to_f32())
-        out.push(d.roll().to_f32())
-        let late = d.roll()
-        out.push((across * 0.16 + late * late * 0.16).to_f32())
-        out.push(1.35)
+        for v in [p.0, p.1, to.x + across * to.w, to.y + to.h / 2.0 + between(mut d, -0.3, 0.3) * std.f64.min(18.0, to.h),
+            between(mut d, -SPREAD, SPREAD), across * 0.05 + d.roll() * 0.05, l.size, 0.0] { out.push(v.to_f32()) }
     }
     out
 }

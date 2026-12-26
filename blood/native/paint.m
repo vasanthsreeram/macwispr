@@ -367,7 +367,11 @@ int32_t mw_paint_png(uint32_t surface, double w, double h, double scale, uint32_
         NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context.CGContext flipped:YES];
         CGContextTranslateCTM(context.CGContext, 0, h * scale);
         CGContextScaleCTM(context.CGContext, scale, -scale);
-        [[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua] performAsCurrentDrawingAppearance:^{ mw_paint_replay(surface); }];
+        [[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua] performAsCurrentDrawingAppearance:^{
+            double t = CFAbsoluteTimeGetCurrent();
+            mw_paint_replay(surface);
+            if (getenv("PAINT_TIME")) fprintf(stderr, "paint_ms %.3f\n", (CFAbsoluteTimeGetCurrent() - t) * 1000);
+        }];
         [NSGraphicsContext restoreGraphicsState];
         NSString *to = [[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding];
         failed = ![[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:to atomically:NO];
