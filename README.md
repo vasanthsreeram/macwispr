@@ -6,7 +6,8 @@
 
 <p align="center">
   <strong>Voice dictation for macOS</strong><br/>
-  On-device <strong>Local</strong> STT — <strong>Qwen (En + Asian)</strong> on GPU or <strong>Parakeet v3 (En + EU)</strong> on Neural Engine — or bring your own OpenAI / ElevenLabs key.<br/>
+  Hold a shortcut, speak, let go. Speech recognition runs on your Mac, and your voice never leaves it.<br/>
+  Version 1.5.0 writes <strong>English</strong> and needs <strong>macOS 15</strong> or later.<br/>
   A free, open-source alternative to Wispr Flow.
 </p>
 
@@ -34,45 +35,27 @@ microphone permissions and preview limitations.
 
 ### macOS
 
-1. Grab **MacWispr 1.2.3** (stable / Latest) **DMG / `.app` zip** from [Releases · Latest](https://github.com/vasanthsreeram/macwispr/releases/latest)
-2. Unzip / open DMG and drag **MacWispr.app** into Applications
-3. Open it (right-click → **Open** the first time if macOS warns)
-4. Grant **Microphone** + **Accessibility**
-5. Hold **⌥Space**, speak, release
-6. Optional: **Settings → Transcription** to add OpenAI / ElevenLabs keys (BYOK)
+1. Download **[MacWispr-macos-arm64.dmg](https://github.com/vasanthsreeram/macwispr/releases/latest/download/MacWispr-macos-arm64.dmg)** (1.5.0, about 1.3 MB)
+2. Open it and drag **MacWispr** into **Applications**
+3. Open MacWispr and follow the checklist: **Microphone**, **Accessibility**, and the speech model (one download of 473 MB, after you say yes)
+4. Hold **⌥Space**, speak, let go
 
-### Beta (1.2.4-beta.1) — bundled on-device polish
+**This version writes English.** For another language, use [MacWispr 1.4.0](https://github.com/vasanthsreeram/macwispr/releases/tag/v1.4.0).
+What changed: [release notes](docs/context/RELEASE_1.5.0.md).
 
-Opt-in **pre-release** with **Qwen3.5-0.8B polish** bundled (~1.2 GB download). Does **not** replace stable Latest or Sparkle. **Developer ID + notarized.**
+### Build from source
 
-- Release: **[v1.2.4-beta.1](https://github.com/vasanthsreeram/macwispr/releases/tag/v1.2.4-beta.1)**
-- DMG: [MacWispr-1.2.4-beta.1-macos-arm64.dmg](https://github.com/vasanthsreeram/macwispr/releases/download/v1.2.4-beta.1/MacWispr-1.2.4-beta.1-macos-arm64.dmg)
-- Also includes multi-window / history fixes (#14 / #15) and content-free polish telemetry (opt-in)
-- After install: open **from Applications** (not a repo `dist/` copy) · Settings → Post-Processing → **Local LLM** for polish  
-- Scope / clean-install notes: [docs/context/RELEASE_1.2.4_BETA.md](docs/context/RELEASE_1.2.4_BETA.md)
-
-### One-command build & install (from source)
+Since 1.5.0 the Mac app is written in [Blood](blood/), with Objective-C for macOS. You need the Blood compiler (0.0.23) and Xcode.
 
 ```bash
 git clone https://github.com/vasanthsreeram/macwispr.git
-cd macwispr
-./scripts/install.sh
-open -a MacWispr
+cd macwispr/blood
+BLOOD=/path/to/blood ./package-mac.sh
+open "../dist/MacWispr Blood.app"
 ```
 
-Build the app bundle only:
-
-```bash
-./scripts/build-app.sh
-open dist/MacWispr.app
-```
-
-Developer quick run (no `.app` bundle):
-
-```bash
-swift build -c release
-.build/release/MacWispr
-```
+This makes a preview with its own settings, which can run next to MacWispr. The Swift app up to 1.4 is in `Sources/`
+(`./scripts/install.sh`); the notes on benchmarks, architecture and problems below are about that app.
 
 Benchmark latency + accuracy (WER):
 
@@ -86,25 +69,14 @@ uv run --with 'git+https://github.com/Blaizzy/mlx-audio.git' --with soundfile \
 ## Features
 
 - **Hold-to-dictate** — Hold `Option+Space`, speak, release to transcribe and insert (toggle mode available)
-- **System-wide insertion** — Pastes into Slack, VS Code, browser, terminal, anywhere
-- **On-device ASR** — pick by language coverage in Settings or the dashboard **Local** chip:
-  - **Qwen 0.6B / 1.7B (En + Asian)** — GPU (MLX)
-  - **Parakeet v3 (En + EU)** — Neural Engine (Core ML)
-- **RAM-aware default** — Qwen 1.7B when Mac has &gt;16 GB RAM; else Qwen 0.6B (override anytime)
-- **BYOK cloud STT** — Optional OpenAI (`gpt-4o-mini-transcribe`) or ElevenLabs (`scribe_v2`); keys in Keychain only
-- **Transcript polish** — Off, **local Qwen3.5 polish SFT** (bundled in **1.2.4-beta**), or OpenAI BYOK; polish runs **before paste**
-- **Menu bar app** — Live status (red mic + timer while listening; Done shows STT latency)
-- **Listening banner** — Optional floating “Listening / Done” under the menu bar (not a fake Dynamic Island)
-- **Configurable chimes** — Per-event system sound + volume in Settings (start / stop / done / error)
-- **Weekly Time Saved dashboard** — Word count + estimated typing time saved (baseline up to 200 WPM)
-- **Sparkle auto-updates** — Check for Updates via appcast on fuckwisprflow.com (stable line)
-- **Opt-in telemetry** — Anonymous, content-free reliability events (off by default; see [PRIVACY.md](PRIVACY.md))
-- **Cleanup** — Optional auto-capitalize; fillers/lists via **polish model** (no hardcoded filler word list)
-- **Dev capture (beta)** — Optional local WAV + raw/polished text for debugging (never telemetried)
-- **52 languages** — Auto-detect or pin a language (Qwen / cloud; Parakeet is multilingual EU set)
-- **Transcription history** — Browse and copy past results (persisted locally)
-- **Multiple insertion modes** — Clipboard paste, simulated typing, or both
-- **Custom vocabulary** — Names/jargon bias for Qwen + cloud (not applied to Parakeet)
+- **Types anywhere** — Slack, VS Code, browser, terminal; paste, type, or only copy
+- **On this Mac** — Cohere Nano on our own engine; works without internet after the first download
+- **Live words** — See the text while you speak, in the notch (Island), a card (Classic) or a small pill (Mini)
+- **Meetings** — Record your microphone and other apps, and get a transcript with times, all on this Mac
+- **History and time saved** — Search, copy, correct or delete past dictations; the numbers stay on this Mac
+- **For agents** — A `macwispr` command and MCP server that can read your history and meetings
+- **Sounds and shortcuts** — Choose the chimes, their volume and your own keys; hold or toggle
+- **Updates** — Check for Updates in the app; every update is signed
 
 ## Weekly Time Saved dashboard
 
@@ -121,7 +93,7 @@ MacWispr tracks every dictation and shows how much typing time you avoided.
 | **Spoken** | Total audio captured |
 | **Words/day chart** | Daily breakdown for the current week |
 
-Default typing baseline is **40 WPM** (adjust in Settings → Dashboard). History lives only on your Mac under Application Support.
+Default typing baseline is **40 WPM** (adjust in Configuration). History lives only on your Mac under Application Support.
 
 Menu bar also shows this week’s words + time saved at a glance:
 
@@ -133,10 +105,10 @@ Menu bar also shows this week’s words + time saved at a glance:
 
 | | |
 |---|---|
-| OS | macOS 14.0+ (Sonoma or later) |
+| OS | macOS 15 (Sequoia) or later |
 | Chip | Apple Silicon (M1 / M2 / M3 / M4 / M5) |
-| **Xcode** | **Full [Xcode.app](https://developer.apple.com/xcode/) is required** — **Command Line Tools alone are not enough.** MLX needs the Metal shader compiler (`metal`). With only CLT, `swift build` can succeed but the app fails at runtime with `Failed to load the default metallib`. Install Xcode, then `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`. |
-| Disk | ~500 MB–1.5 GB+ for local models on first use (Qwen and/or Parakeet); cloud BYOK needs no local ASR download |
+| **Xcode** (only to build the Swift app) | **Full [Xcode.app](https://developer.apple.com/xcode/) is required** — **Command Line Tools alone are not enough.** MLX needs the Metal shader compiler (`metal`). With only CLT, `swift build` can succeed but the app fails at runtime with `Failed to load the default metallib`. Install Xcode, then `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`. |
+| Disk | About 2 MB for the app and 473 MB for the speech model |
 | Permissions | Microphone + Accessibility |
 
 Preflight (also run automatically by `./bench.sh`, `./scripts/install.sh`, and `./scripts/build-app.sh`):
@@ -149,11 +121,10 @@ xcrun -sdk macosx metal --version
 
 ## Usage
 
-1. Launch the app — local model auto-downloads on first run (cached under `~/Library/Caches/`)
+1. Open the app and let it download the speech model (473 MB, once)
 2. Grant **Microphone** and **Accessibility** when prompted
 3. Hold `Option+Space`, speak, release — text appears in the focused field
 4. Open the main window for the **Dashboard**, history, and Settings
-5. For cloud STT: **Settings → Transcription → Provider** → OpenAI or ElevenLabs → save your API key
 
 ## Benchmark
 

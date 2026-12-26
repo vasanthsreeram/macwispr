@@ -12,14 +12,26 @@ Needs macOS 15, an Apple silicon Mac, Blood 0.0.23, and the Cohere Nano model th
 
 Hold Shift-Option-Space, speak, let go. The preview has its own settings and history and can run next to 1.4.0.
 
-## Must be there before the switch to Blood
+## State of 1.5.0 (27 Dec 2026)
 
-| | State |
+What was tried on the joined version, and what was not. The tables further down were written before; where they differ, this one counts.
+
+| | Result |
 |---|---|
-| Settings > Appearance: a switch "Text animation", with the caption "Words glide to your cursor", for `particleTextEnabled` | Written, not tried by hand |
-| Tried by hand: Off, Reduce Motion, and an update from 1.4.0 with it off | Open |
-| "Share anonymous usage data" and "Appear on public leaderboard" do what they say. The switches keep 1.4's values, but nothing is sent, and turning the leaderboard off does not remove the row | Open |
-| "Save audio + text locally" saves something. The switch keeps its value, and the folder can be opened and cleared | Open |
+| Unit tests: Blood 40, updater attacks 20, 1.4's Swift core 145 | All pass |
+| Speech engine, 100 clips told that they are English, one pass and with live words | Same text as the earlier library on all 100, 1.33 % word errors. Also on an M3 Ultra with macOS 15.6 |
+| Dictation with a sound file: Island, Classic, Mini, None; 45 s and 111 s; cancel; pressed again at once; animation on, Off, Reduce Motion | Works. When a recording is longer than 30 s, a few words can come twice where two parts meet; 1.4 joins them by the same rule |
+| `history.json`: 36 edits and deletions in three spellings of the file | Every other entry keeps its exact bytes |
+| Model download from a local server: whole, stopped and continued, cut off, one wrong byte, server that starts over | Works. A file with a wrong byte is never used |
+| Meetings with sound files: record, transcribe, echo, retry, quit and crash while recording; one hour: 13 s, 142 MB, also with dictations in between | Works |
+| 1.4's `macwispr` command and MCP server on these files | Works; it is in the app at the same path |
+| Update from 1.4.0 by Sparkle, click to relaunch, macOS 15.6, with a build numbered 2.0.0 | Works. History, meetings, settings and shortcut stay. 1.4.0 had to be given a missing Swift library first, without which it does not start on macOS 15 |
+| Update from 1.3.0, own updater from click to relaunch, macOS 14 | Not tried |
+| Real microphone, real sound of other apps, pasting into other apps, clicking through by hand | Not tried here |
+| Texts of 1.5.0 itself, after the switch to English | Only looked at in one picture |
+
+Not shown because they would do nothing: usage data, the leaderboard, saving audio for debugging (`UNFINISHED` in `app.blood`).
+Whoever is on the public leaderboard stays there; this version cannot take the row away.
 
 ## Recording window
 
@@ -99,8 +111,8 @@ key to there is not included. For Blood it counts from the queued key event. The
 | Start, stop, done and error sounds, volume | Same | The microphone opens at the first sound instead of 0.12 s later, so the start sound can be in the recording |
 | Capital first letter, joined spaces | Same | |
 | Speech engine | Same | 102 of 102 test clips give the same text as the engine of the first preview |
-| Microphone choice | Partly | Can be picked in Configuration, the toolbar and the menu bar panel, and is saved as in 1.4. The recorder does not use it yet |
-| Long recordings in overlapping parts | Open | One pass; live words use the last 30 s |
+| Microphone choice | Written, not tried | The recorder uses it, also when it changes while recording |
+| Long recordings in overlapping parts | Same | 30 s parts that overlap by 2 s; live words use the last 30 s |
 | Finding the text cursor, also in browsers and Electron apps | Same | Ported line by line; tried with a made-up position only |
 | "Paste again" and "Copy" in the menu | Written, not tried | Gives the keyboard back to the app in front first; 1.4 pasted at once |
 
@@ -113,7 +125,8 @@ key to there is not included. For Blood it counts from the queued key event. The
 | Model folder | Same | Found and used. The released app downloads into it and "Re-download" replaces it; a preview has its own and never changes the released app's |
 | Updates | Same feed and key | Own updater, see below. Not yet tried from click to relaunch |
 | Usage data and leaderboard choice | Same | Nothing is sent yet, see above |
-| Meetings folder, leaderboard identity | Open | Left untouched |
+| Meetings folder | Same | |
+| Leaderboard identity | Open | Left untouched |
 
 ## Windows and the rest
 
@@ -129,7 +142,7 @@ key to there is not included. For Blood it counts from the queued key event. The
 | Usage data sheet | Written | Opens from Configuration; not shown by itself after the first start, because nothing is sent |
 | Menu bar panel | Written | "Last dictation" cannot be selected with the mouse; Copy takes all of it |
 | Menu bar icon's states | Written | |
-| Home, History, Meetings | Open here | Written on another branch |
+| Home, History, Meetings | Written | Opened on macOS 15.6 with made-up data |
 | Shortcuts actions, sending usage data, saving audio for debugging, the `macwispr` command with its MCP server | Open | |
 
 Not reachable in 1.4.0, so not planned: the leaderboard page, the Models and Vocabulary pages, and the language menu. 1.4.0 also sets
@@ -139,9 +152,7 @@ cloud speech and text polish to Off at every start.
 
 1. **Parakeet Redux (Python, uv, 797 MB on disk) is dropped.** On first launch say: "MacWispr now uses Cohere Nano, which is more accurate and faster."
    Ask before the 473 MB download. Use a Nano folder that is already there. Keep the old Redux files until the user presses "Delete old model (797 MB)".
-2. **Languages.** Nano knows English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic.
-   Redux also had 16 more: Bulgarian, Croatian, Czech, Danish, Estonian, Finnish, Hungarian, Latvian, Lithuanian, Maltese, Romanian, Russian,
-   Slovak, Slovenian, Swedish and Ukrainian. Proposal: list the 14 in the first-launch message and keep 1.4.0 available to download.
+2. **Languages.** Decided by Vas: 1.5.0 writes English only. 1.4.0 stays available for other languages.
 3. **macOS 14.** Nano needs macOS 15. Proposal: mark the update as macOS 15 or later, so that Macs on 14 stay on 1.4.0 and are never offered it.
 4. **Local text polish (MLX) is dropped.** Nobody loses it: 1.4.0 already turns it off at every start. An old downloaded polish model stays on disk.
 5. **Cloud speech and polish.** Also off for everyone in 1.4.0. Proposal: leave them out of the first Blood release, and add them later if wanted.
