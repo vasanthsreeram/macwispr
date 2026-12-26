@@ -1,4 +1,4 @@
-// fuckwisprflow.com: static files from ../website, plus /download/* from R2.
+// Both sites: static files, plus /download/* from R2.
 import { onRequest } from "../../website/functions/download/[[path]].js";
 
 export default {

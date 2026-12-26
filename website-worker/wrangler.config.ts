@@ -1,5 +1,5 @@
 import { defineWranglerConfig } from "wrangler/experimental-config";
 
-export default defineWranglerConfig({
-	assetsDirectory: "../website",
-});
+export default defineWranglerConfig(({ mode }) => ({
+	assetsDirectory: mode === "macwispr" ? "../website-macwispr" : "../website",
+}));

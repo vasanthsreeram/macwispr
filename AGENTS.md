@@ -15,16 +15,14 @@ and are prereleases, preserving macOS Latest and the Sparkle appcast. Ship from 
 after Windows verification. The website's `DOWNLOADS` binding serves installers from
 the existing `macwispr-downloads` R2 bucket.
 
-**fuckwisprflow.com is moving from Pages to a Worker** (`website-worker/`, made with `cf migrate`,
-Worker `fuckwisprflow-site`). Deploy with `cd website-worker && npm ci && cf deploy`: no Wrangler login.
-It serves `../website` plus `/download/*` from R2. Until the domain is switched, that only updates
-https://fuckwisprflow-site.s-vasanthrojin.workers.dev and the Pages steps below are still the live ones.
-
-**Deploy this legacy Pages site from `website/`** so Wrangler compiles its `functions/`
-directory: `cd website && wrangler pages deploy . --project-name=fuckwisprflow --branch=main`.
-Running `wrangler pages deploy website` from the repo root omits the download function;
-download URLs then return HTML. Verify actual download bytes and MIME types after deploying.
-The `cf` CLI supports R2 uploads but requires Wrangler for this legacy Pages project.
+**Both sites run on Workers and deploy together with `cf`** (no Wrangler login needed):
+`cd website-worker && ./deploy.sh`. One script and config (`cloudflare.config.ts`) serves
+fuckwisprflow.com from `website/` and macwispr.lintlabs.org + macwispr.lintware.com from
+`website-macwispr/`, plus `/download/*` from the `macwispr-downloads` R2 bucket. `deploy.sh` stops
+if the two sites link different versions or a file that is not in R2 yet, so upload first.
+The domains reach the Workers through routes; their DNS still points at the old Pages projects
+`fuckwisprflow` and `macwispr`. **Keep those projects**: deleting them breaks the DNS target.
+Removing the routes rolls a site back to its last Pages deployment. Do not deploy to Pages.
 
 - **1.4.0: two on-device models** — **Cohere Nano** (in process, nanoattention Metal kernels, macOS 15+, default for new installs) and Parakeet Redux. See [RELEASE_1.4.0.md](docs/context/RELEASE_1.4.0.md). Show errors only through `UserNotice`.
 - **1.3.0: one model, nothing to configure** — Moondream **Parakeet Redux** via the Photon
@@ -49,8 +47,8 @@ The `cf` CLI supports R2 uploads but requires Wrangler for this legacy Pages pro
 |------|------|
 | `Sources/` | Swift app (SwiftPM product `MacWispr`) |
 | `scripts/` | build, sign, DMG, release, install |
-| `website/` | Marketing (edgy) + **Sparkle appcast** (Cloudflare Pages `fuckwisprflow`) |
-| `website-macwispr/` | Soft product site (Cloudflare Pages `macwispr` → `macwispr.lintware.com`) |
+| `website/` | Marketing (edgy) + **Sparkle appcast** (Cloudflare Worker `fuckwisprflow-site`) |
+| `website-macwispr/` | Soft product site (Cloudflare Worker `macwispr-site`) |
 | `docs/` | GitHub Pages product page + agent context |
 | `docs/context/` | Architecture, language/stack choice, signing, known issues (agent-oriented) |
 | `docs/context/POLISH_TRAINING.md` | On-device **polish** SFT log (Qwen3.5 Base, two-pass data, metrics) — R&D |
