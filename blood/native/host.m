@@ -58,6 +58,8 @@ static void post(uint32_t kind, NSString *text, double value) {
                                     windowNumber:0 context:nil subtype:1 data1:0 data2:0] atStart:NO];
 }
 
+void mw_post(uint32_t kind, NSString *text, double value) { post(kind, text, value); }
+
 // Pops one event. Returns the text length, or -1 when the queue is empty.
 int64_t mw_next_event(uint32_t *kind, double *value, uint8_t *out, uint64_t cap) {
     NSDictionary *e;
@@ -165,10 +167,10 @@ void mw_set_dock(uint32_t visible) {
     if (visible) [NSApp activateIgnoringOtherApps:YES];
 }
 
-// One dictation of 3.5 s without a key press.
+// One dictation of 3.7 s without a key press.
 static void rehearse(void) {
     post(EV_KEY_DOWN, @"", 0);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ post(EV_KEY_UP, @"", 0); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3700 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ post(EV_KEY_UP, @"", 0); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ post(EV_QUIT, @"", 0); });
 }
 
@@ -514,19 +516,22 @@ void mw_ask_microphone(void) {
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"]];
 }
 
+void mw_open_url(const uint8_t *url, uint64_t n) { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:text_of(url, n)]]; }
+
+// "MacWispr 1.4.0 · macOS 26.6", the first line of copied details.
+int64_t mw_about_system(uint8_t *out, uint64_t cap) {
+    NSString *s = [NSString stringWithFormat:@"MacWispr %@ · macOS %@", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"dev",
+                   NSProcessInfo.processInfo.operatingSystemVersionString];
+    NSUInteger used = 0;
+    [s getBytes:out maxLength:cap usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, s.length) remainingRange:NULL];
+    return (int64_t)used;
+}
+
 void mw_ask_accessibility(void) {
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
 }
 
 // ---- Recording window ---------------------------------------------------------------
-
-@interface MWPaintView : NSView
-@property uint32_t surface;
-@end
-@implementation MWPaintView
-- (BOOL)isFlipped { return YES; }
-- (void)drawRect:(NSRect)dirty { mw_paint_replay(self.surface); }
-@end
 
 // AppKit moves windows out from under the menu bar; this one belongs there.
 @interface MWPanel : NSPanel

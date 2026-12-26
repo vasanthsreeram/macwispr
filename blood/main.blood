@@ -35,6 +35,10 @@ extern service Host {
     fn hud_alpha(alpha: f64) = "mw_hud_alpha"
     fn frames(on: u32) = "mw_frames"
     fn setting(name: [u8], mut out: [u8]) -> i64 = "mw_setting"
+    fn banner_show(surface: u32, w: f64, h: f64, say: [u8]) = "mw_banner_show"
+    fn banner_hide() = "mw_banner_hide"
+    fn open_url(url: [u8]) = "mw_open_url"
+    fn about_system(mut out: [u8]) -> i64 = "mw_about_system"
     fn clock() -> f64 = "mw_clock"
     fn unix_time() -> f64 = "mw_unix_time"
 }
@@ -57,6 +61,11 @@ struct State {
     asked: bool = false
     /// The card hides while its text pours out.
     fade_from: Option<f64> = .None
+    /// The problem banner, and when it goes away by itself.
+    notice: Option<macwispr.notice.Notice> = .None
+    notice_until: Option<f64> = .None
+    last_text: str = ""
+    model: str = ""
     /// When the island shrinks back, and when the window goes away.
     close_at: Option<f64> = .None
     hide_at: Option<f64> = .None
@@ -97,6 +106,7 @@ priv fn show_hud(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     // The clock as the seed: no two dictations look alike.
     let hud = macwispr.hud.new(style, w, h, line, if sparks { .Some((now * 1000000.0).to_u64()) } else { .None })
     if sparks { Host.caret_prepare() }
+    hud.tinted = (setting("liquidGlassStyle") ?? "clear") == "tinted"
     hud.timer = "0:00"
     if style == .Island { macwispr.hud.open(mut hud, now) }
     s.hud = move hud
@@ -212,12 +222,11 @@ priv fn insert(text: str) -> macwispr.dictation.Action needs { Host } {
 priv fn begin(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     if s.phase == .Recording || s.phase == .Writing { return }
     if s.phase == .Broken || s.phase == .Loading {
-        let broken = s.phase == .Broken
-        show_hud(mut s, now)
-        done(mut s, .Failed, if broken { "No speech model" } else { "Almost ready" }, now)
-        s.phase = if broken { .Broken } else { .Loading }
+        chime("feedbackSoundFailure", "Funk")
+        show_notice(mut s, if s.phase == .Broken { macwispr.notice.no_model() } else { macwispr.notice.getting_ready("") }, now)
         return
     }
+    if s.notice.is_some() { hide_notice(mut s) }
     s.phase = .Recording
     s.started = now
     s.next_draft = now + 0.6
@@ -229,17 +238,65 @@ priv fn begin(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
 }
 
 /// The window says how it went and leaves.
-priv fn done(mut s: State, phase: macwispr.hud.Phase, status: str, now: f64) needs { Host } {
+priv fn done(mut s: State, status: str, now: f64) needs { Host } {
     s.phase = .Ready
     Host.set_icon(0)
-    macwispr.hud.finish(mut s.hud, phase, status, now)
-    if phase == .Failed {
-        chime("feedbackSoundFailure", "Funk")
-        s.close_at = .Some(now + 3.5)
-    } else {
-        chime("feedbackSoundSuccess", "Glass")
-        s.close_at = .Some(now + (if s.hud.look == .Island { 1.1 } else { 2.8 }))
+    macwispr.hud.finish(mut s.hud, .Done, status, now)
+    chime("feedbackSoundSuccess", "Glass")
+    s.close_at = .Some(now + (if s.hud.look == .Island { 1.1 } else { 2.8 }))
+}
+
+/// Something went wrong: the window leaves and the banner says what to do.
+priv fn failed(mut s: State, move n: macwispr.notice.Notice, now: f64) needs { Host, macwispr.hud.Drawing } {
+    if s.phase == .Recording || s.phase == .Writing { s.phase = .Ready; Host.set_icon(0) }
+    s.close_at = .Some(now)
+    chime("feedbackSoundFailure", "Funk")
+    show_notice(mut s, move n, now)
+}
+
+/// Pictures of the banner are drawn on this surface.
+const BANNER: u32 = 1
+
+priv fn show_notice(mut s: State, move n: macwispr.notice.Notice, now: f64) needs { Host, macwispr.hud.Drawing } {
+    macwispr.paint.Paint.begin(BANNER)
+    let h = macwispr.notice.draw(n)
+    macwispr.paint.Paint.end()
+    Host.banner_show(BANNER, macwispr.notice.W, h, std.bytes.of_str("${n.title}. ${n.message}"))
+    s.notice_until = if macwispr.notice.fades(n) is .Some(t) { .Some(now + t) } else { .None }
+    s.notice = .Some(move n)
+}
+
+priv fn hide_notice(mut s: State) needs { Host } {
+    s.notice = .None
+    s.notice_until = .None
+    Host.banner_hide()
+}
+
+/// A click on a place the app has drawn.
+priv fn on_hit(mut s: State, id: u32, now: f64) needs { Host, macwispr.hud.Drawing } {
+    if id < macwispr.notice.FIRST || id > macwispr.notice.DISMISS { return }
+    let .Some(n) = s.notice else { return }
+    if id == macwispr.notice.DISMISS { hide_notice(mut s); return }
+    let i = (id - macwispr.notice.FIRST).to_u64()
+    if i >= n.actions.len() { return }
+    let action = n.actions[i]
+    let details = "${n.title}\n${n.details}"
+    // The text can still be read after copying it.
+    if action != .CopyDetails { hide_notice(mut s) }
+    match action {
+        .TryAgain => { s.phase = .Loading; Host.load(std.bytes.of_str(s.model)) }
+        .OpenAccessibility => Host.ask_accessibility()
+        .OpenMicrophone => Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"))
+        .OpenStorage => Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.settings.Storage"))
+        .OpenSpeechSettings => {}
+        .PasteAgain => if !s.last_text.is_empty() { let _ = insert(s.last_text) }
+        .CopyDetails => {
+            let buffer = Vec.filled<u8>(256, 0)
+            let k = Host.about_system(mut buffer)
+            Host.copy(std.bytes.of_str("${std.text.from_utf8_slice(buffer.view_of()[0..k.to_u64()]) ?? ""}\n$details"), 0)
+        }
     }
+    let _ = now
 }
 
 priv fn stop(mut s: State, now: f64) needs { Host } {
@@ -258,11 +315,12 @@ priv fn stop(mut s: State, now: f64) needs { Host } {
 
 priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { Host, macwispr.hud.Drawing, std.sys.Fs } {
     let text = macwispr.dictation.tidy(raw, true)
-    if text.is_empty() { done(mut s, .Failed, "Didn’t catch that", now); return }
+    if text.is_empty() { failed(mut s, macwispr.notice.nothing_heard(), now); return }
+    s.last_text = text.clone()
     let action = insert(text)
     let words = macwispr.history.words(text)
     if action is .NeedsAccess | .PasswordField {
-        done(mut s, .Failed, "Copied. Press ⌘V", now)
+        failed(mut s, if action == .NeedsAccess { macwispr.notice.needs_accessibility() } else { macwispr.notice.password_field() }, now)
     } else {
         s.landing = .Some((text.clone(), ms))
         if action == .Copy { s.asked = false; s.caret = .None }
@@ -287,7 +345,7 @@ priv fn land(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
         // Let the melting text leave before "Done" shows in the same place.
         if !island { s.fade_from = .Some(now); Host.hud_alpha(0.0) }
     }
-    done(mut s, .Done, "${macwispr.history.words(it.0)}w · ${macwispr.dictation.took(it.1)}", now)
+    done(mut s, "${macwispr.history.words(it.0)}w · ${macwispr.dictation.took(it.1)}", now)
 }
 
 /// "x y w h" from the host, or nothing.
@@ -320,11 +378,16 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, m
         4 => Host.ask_accessibility()
         5 => s.quit = true
         6 => if s.phase == .Loading { s.phase = .Ready; Host.set_icon(0) }
-        7 => s.phase = .Broken
+        7 => {
+            s.phase = .Broken
+            // The first launch without a model is not an error; an unreadable model is.
+            if std.sys.Fs.exists(s.model) ?? true { show_notice(mut s, macwispr.notice.from(text, .Setup), now) }
+        }
         8 => if s.phase == .Recording && s.showing && s.hud.look != .Mini { macwispr.hud.say(mut s.hud, text, now) }
         9 => finish(mut s, text, value, now)
-        10 => done(mut s, .Failed, "Couldn’t write that down", now)
-        11 => done(mut s, .Failed, "No microphone", now)
+        10 => failed(mut s, macwispr.notice.from(text, .Transcription), now)
+        11 => failed(mut s, macwispr.notice.no_audio(), now)
+        14 => on_hit(mut s, value.to_u32(), now)
         13 => if s.asked { s.asked = false; s.caret = caret(text); land(mut s, now) }
         12 => {
             draw(mut s, now)
@@ -338,7 +401,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let support = "$home/Library/Application Support"
     let model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? "$support/MacWispr/models/cohere-transcribe-2.0-nano-q8"
-    let s = State { hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0, .None) }
+    let s = State { hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0, .None), model: model.clone() }
     provide { Host, macwispr.hud.Drawing } {
         Host.start()
         let own = if Host.released() == 1 { "$support/MacWispr" } else { "$support/MacWispr Blood" }
@@ -350,7 +413,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         Host.load(std.bytes.of_str(model))
         let buffer = Vec.filled<u8>(262144, 0)
         while !s.quit {
-            Host.wait(-1.0)
+            Host.wait(if s.notice_until is .Some(t) { std.f64.max(0.01, t - Host.clock()) } else { -1.0 })
+            if s.notice_until is .Some(t) && Host.clock() >= t { hide_notice(mut s) }
             loop {
                 let kind: u32 = 0
                 let value: f64 = 0.0

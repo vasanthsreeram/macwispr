@@ -1,8 +1,8 @@
 #include "paint.h"
 #include <math.h>
 
-enum { OP_FILL, OP_STROKE, OP_TEXT, OP_SYMBOL, OP_PUSH, OP_POP, OP_CLIP };
-enum { MAX_SURFACES = 4 };
+enum { OP_FILL, OP_STROKE, OP_TEXT, OP_SYMBOL, OP_PUSH, OP_POP, OP_CLIP, OP_PARA, OP_SHADOW, OP_HIT };
+enum { MAX_SURFACES = 8 };
 
 typedef struct {
     uint8_t op, weight, design, flags;
@@ -88,6 +88,32 @@ void mw_paint_clip(double x, double y, double w, double h, double top, double bo
 
 void mw_paint_pop(void) { add(OP_POP); }
 
+void mw_paint_para(const uint8_t *text, uint64_t n, double x, double y, double w, double size, uint32_t style, uint32_t color, double alpha, double gap, uint32_t lines) {
+    uint32_t at = keep(text, n);
+    Op *o = add(OP_PARA);
+    o->text = at; o->text_n = (uint32_t)n; o->x = x; o->y = y; o->w = w; o->a = size; o->b = gap; o->h = lines;
+    o->weight = style & 255; o->design = style >> 8 & 255; o->flags = style >> 16 & 255; o->color = color; o->alpha = alpha;
+}
+
+void mw_paint_shadow(double x, double y, double w, double h, double radius, double blur, double dy, double alpha) {
+    Op *o = add(OP_SHADOW);
+    o->x = x; o->y = y; o->w = w; o->h = h; o->a = radius; o->b = blur; o->color = (uint32_t)lround(dy * 16); o->alpha = alpha;
+}
+
+void mw_paint_hit(uint32_t id, double x, double y, double w, double h, const uint8_t *name, uint64_t n) {
+    uint32_t at = keep(name, n);
+    Op *o = add(OP_HIT);
+    o->text = at; o->text_n = (uint32_t)n; o->x = x; o->y = y; o->w = w; o->h = h; o->color = id;
+}
+
+void mw_paint_hits(uint32_t surface, void (^each)(uint32_t id, CGRect where, NSString *name)) {
+    List *l = &g_front[surface < MAX_SURFACES ? surface : 0];
+    for (uint32_t i = 0; i < l->n; i++) {
+        Op *o = &l->ops[i];
+        if (o->op == OP_HIT) each(o->color, CGRectMake(o->x, o->y, o->w, o->h), [[NSString alloc] initWithBytes:l->bytes + o->text length:o->text_n encoding:NSUTF8StringEncoding] ?: @"");
+    }
+}
+
 // ---- Fonts and colours -------------------------------------------------------------
 
 NSFont *mw_font(double size, uint32_t weight, uint32_t design, uint32_t tabular) {
@@ -146,6 +172,32 @@ double mw_text_width(const uint8_t *text, uint64_t n, double size, uint32_t styl
 double mw_text_height(double size, uint32_t style) {
     NSFont *f = mw_font(size, style & 255, style >> 8 & 255, style >> 16 & 255);
     return ceil(f.ascender) + ceil(-f.descender) + f.leading;
+}
+
+// A wrapped text, laid out by the system.
+static NSTextStorage *para(NSString *text, double w, double size, uint32_t style, NSColor *c, double gap, uint32_t lines) {
+    NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+    p.lineSpacing = gap;
+    NSDictionary *look = @{NSFontAttributeName: mw_font(size, style & 255, style >> 8 & 255, style >> 16 & 255),
+                           NSForegroundColorAttributeName: c ?: NSColor.labelColor, NSParagraphStyleAttributeName: p};
+    NSTextStorage *store = [[NSTextStorage alloc] initWithString:text attributes:look];
+    NSLayoutManager *m = [NSLayoutManager new];
+    NSTextContainer *box = [[NSTextContainer alloc] initWithSize:NSMakeSize(w, 1e7)];
+    box.lineFragmentPadding = 0;
+    box.maximumNumberOfLines = lines;
+    box.lineBreakMode = lines ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+    [m addTextContainer:box];
+    [store addLayoutManager:m];
+    [m ensureLayoutForTextContainer:box];
+    return store;
+}
+
+double mw_para_height(const uint8_t *text, uint64_t n, double w, double size, uint32_t style, double gap, uint32_t lines) {
+    NSString *s = [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] ?: @"";
+    NSTextStorage *store = para(s, w, size, style, nil, gap, lines);
+    NSLayoutManager *m = store.layoutManagers[0];
+    double h = NSMaxY([m usedRectForTextContainer:m.textContainers[0]]);
+    return ceil(h - gap > 0 && gap > 0 ? h - gap : h);
 }
 
 // ---- Shapes ------------------------------------------------------------------------
@@ -239,11 +291,43 @@ void mw_paint_replay(uint32_t surface) {
                 NSString *s = [[NSString alloc] initWithBytes:l->bytes + o->text length:o->text_n encoding:NSUTF8StringEncoding];
                 static const CGFloat weights[] = {0, 0.23, 0.3, 0.4, -0.4};
                 NSImageSymbolConfiguration *look = [NSImageSymbolConfiguration configurationWithPointSize:o->a weight:weights[o->weight < 5 ? o->weight : 0]];
-                look = [look configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:color(o->color, 1)]];
+                look = [look configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationPreferringMonochrome]];
                 NSImage *image = [[NSImage imageWithSystemSymbolName:s accessibilityDescription:nil] imageWithSymbolConfiguration:look];
                 NSSize z = image.size;
-                [image drawInRect:NSMakeRect(o->x - z.width / 2, o->y - z.height / 2, z.width, z.height)
-                         fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:o->alpha respectFlipped:YES hints:nil];
+                NSRect at = NSMakeRect(o->x - z.width / 2, o->y - z.height / 2, z.width, z.height);
+                // The shape in one colour.
+                CGContextSaveGState(c);
+                CGContextSetAlpha(c, o->alpha);
+                CGContextBeginTransparencyLayerWithRect(c, NSInsetRect(at, -1, -1), NULL);
+                [image drawInRect:at fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+                [color(o->color, 1) set];
+                NSRectFillUsingOperation(NSInsetRect(at, -1, -1), NSCompositingOperationSourceIn);
+                CGContextEndTransparencyLayer(c);
+                CGContextRestoreGState(c);
+                break;
+            }
+            case OP_PARA: {
+                NSString *s = [[NSString alloc] initWithBytes:l->bytes + o->text length:o->text_n encoding:NSUTF8StringEncoding] ?: @"";
+                NSTextStorage *store = para(s, o->w, o->a, o->weight | o->design << 8 | (uint32_t)o->flags << 16, color(o->color, o->alpha), o->b, (uint32_t)o->h);
+                NSLayoutManager *m = store.layoutManagers[0];
+                [m drawGlyphsForGlyphRange:[m glyphRangeForTextContainer:m.textContainers[0]] atPoint:NSMakePoint(o->x, o->y)];
+                break;
+            }
+            case OP_SHADOW: {
+                // Only what lies outside the box: the box itself may be see-through.
+                CGPathRef p = box(o->x, o->y, o->w, o->h, o->a, o->a);
+                CGContextSaveGState(c);
+                CGContextAddRect(c, CGRectInset(CGRectMake(o->x, o->y, o->w, o->h), -200, -200));
+                CGContextAddPath(c, p);
+                CGContextEOClip(c);
+                CGColorRef dark = CGColorCreateGenericGray(0, o->alpha);
+                CGContextSetShadowWithColor(c, CGSizeMake(0, -(int32_t)o->color / 16.0 * scale), o->b * 2 * scale, dark);
+                CGContextAddPath(c, p);
+                CGContextSetGrayFillColor(c, 0, 1);
+                CGContextFillPath(c);
+                CGColorRelease(dark);
+                CGContextRestoreGState(c);
+                CGPathRelease(p);
                 break;
             }
             case OP_PUSH:

@@ -63,6 +63,8 @@ pub struct Hud {
     /// It keeps this distance from the left edge meanwhile.
     timer_x: f64 = 0.0
     line_h: f64 = 17.0
+    /// "Tinted" glass: a little of the accent colour.
+    pub tinted: bool = false
     /// Words form out of particles instead of fading in.
     pub sparks: bool = false
     dice: macwispr.particles.Dice = macwispr.particles.Dice { state: 1 }
@@ -367,16 +369,14 @@ pub fn card_size(h: Hud, now: f64) -> (f64, f64) {
     if h.words.is_empty() || h.phase == .Done || h.phase == .Failed { (180.0, 40.0) } else { (LIVE_W, macwispr.motion.at(h.card, now)) }
 }
 
-/// The material behind the card is the window's; `CARD` stands in for it in pictures.
-const CARD: u32 = 11
-
 priv fn draw_card(h: Hud, w: f64, now: f64) needs { macwispr.paint.Paint } {
     let (wide, tall) = card_size(h, now)
     let x = (w - wide) / 2.0
     let radius = if wide == LIVE_W { 16.0 } else { tall / 2.0 }
     macwispr.paint.Paint.push(0.0, 0.0, 1.0, 0.0)
     macwispr.paint.Paint.clip(x, 0.0, wide, tall, radius, radius)
-    macwispr.paint.Paint.fill(x, 0.0, wide, tall, radius, radius, CARD, 1.0)
+    macwispr.paint.Paint.fill(x, 0.0, wide, tall, radius, radius, macwispr.paint.CARD, 1.0)
+    if h.tinted { macwispr.paint.Paint.fill(x, 0.0, wide, tall, radius, radius, macwispr.paint.ACCENT, 0.18) }
     if wide == LIVE_W {
         words(h, x, 0.0, now)
     } else {

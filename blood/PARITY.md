@@ -14,24 +14,49 @@ Island instead of Classic: `defaults write com.vasanthsreeram.macwispr.blood rec
 
 ## Recording window
 
-| 1.4.0 | State | Notes |
-|---|---|---|
-| Classic, light and dark | Same | Mean difference 0.38 and 0.09 of 255; 0.14 % and 0.15 % of pixels visibly different |
-| Island at the notch | Same | Mean difference 0.15 of 255; 0.25 % of pixels visibly different |
-| Words fade and rise one after another, Chinese and Japanese sign by sign | Same | Measured with English text only |
-| Waveform, timer, check mark, "Done" with words and time | Same | The moving bars are not in the comparison: the recordings are silent |
-| Mini | Open | Drawn, not compared |
-| Particles: words form, then fly to the cursor (on by default) | Open | Words fade in instead |
-| Words blur slightly while they fade in | Open | |
-| Clear and tinted glass on macOS 26 | Open | Uses the standard material |
-| Problem banner with a button to fix it | Open | The window shows a short reason instead |
+Difference per pixel, 0 to 255, averaged over the frames. "Visible" is the share of pixels that differ by more than 12.
 
-How it is measured: the original Swift views run on a fixed script and save every frame with its time. The Blood app draws
-the same moments, and `tools/compare.m` compares the pixels. "Visibly different" means more than 12 of 255.
+| 1.4.0 | State | Frames | Mean | Visible |
+|---|---|---:|---:|---:|
+| Classic, light | Same | 305 | 0.44 | 0.26 % |
+| Classic, dark | Same | 305 | 0.22 | 0.27 % |
+| Classic, tinted glass, dark | Same | 305 | 0.98 | 0.30 % |
+| Classic, words made of particles | Same | 305 | 0.29 | 0.18 % |
+| Island | Same | 273 | 0.23 | 0.30 % |
+| Island, words made of particles | Same | 270 | 0.16 | 0.24 % |
+| Mini | Same | 305 | 0.14 | 0.07 % |
+| Particles forming words and flying to the cursor, light and dark | Same | 93 each | 0.0001 | 0.0001 % |
+| Moving waveform | Same | in all of the above | | |
+| Problem banner, all seven messages, light and dark | Same layout | 2 pictures | | see below |
 
-* SwiftUI starts its animations up to 48 ms after the event, and not by the same amount each time. Each frame is compared with
-  seven drawings, 8 ms apart, and the closest counts. A steady delay below 48 ms would therefore not show up.
-* Masked in Classic: the shadow outside the card, which macOS draws. The see-through material is a flat colour in both.
+macOS 26 glass: 1.4.0 never uses it. "Tinted" is the ordinary material with 18 % of the accent colour, and so it is here.
+
+How it is measured: `tools/reference` runs 1.4's own controller, views and particle code through one dictation and saves every frame with its time and
+every microphone level. The Blood app draws the same moments with the same levels, and `tools/compare.sh` compares the pixels. For the particles, the clock and
+the random numbers of the original are replaced by repeatable ones; nothing else.
+
+* Each window frame is compared with seven drawings, 8 ms apart, and the closest counts, because SwiftUI starts its animations up to 48 ms after the
+  event. The steady delay is therefore measured on its own, below.
+* Masked outside Island: the shadow around the card, which macOS draws. The see-through material is a flat colour in both.
+* Not the same on purpose: while Classic grows by a line, 1.4 cuts off the corners of its card for about ten frames (up to 4.4 % of the pixels). This does not.
+* The first frames of the first Island opening can differ by about 2 %: 1.4 starts it later.
+* The banner's pictures from 1.4 show greyed text and a grey background, because its picture tool draws inactive windows. Position, size and wrapping are the same
+  by eye; there is no meaningful number.
+* Only English text was compared. Chinese and Japanese use the same rules but have no recording.
+
+### Delay
+
+From the event to the first change that the window server shows, with `tools/latency.sh`. Medians on an M5 MacBook with a 60 Hz screen, particles off.
+
+| | 1.4.0 | Blood |
+|---|---:|---:|
+| Island, start | 36.7 ms | 18.7 ms |
+| Island, new words | 34.2 ms | 8.3 ms |
+| Classic, start | 43.5 ms | 17.9 ms |
+| Classic, new words | 23.8 ms | 11.5 ms |
+
+3 runs each, 5 to 12 events for new words, polled every 1 to 3 ms. For 1.4.0 the time counts from its window controller, so the way from the
+key to there is not included. For Blood it counts from the queued key event. The microphone and the speech engine are not part of this.
 
 ## Dictation
 
@@ -45,6 +70,7 @@ the same moments, and `tools/compare.m` compares the pixels. "Visibly different"
 | Speech engine | Same | 102 of 102 test clips give the same text as the engine of the first preview |
 | Microphone choice | Open | Uses the system's |
 | Long recordings in overlapping parts | Open | One pass; live words use the last 30 s |
+| Finding the text cursor, also in browsers and Electron apps | Same | Ported line by line; tried with a made-up position only |
 | "Paste again" and "Copy" in the menu | Open | |
 
 ## Data and settings
@@ -61,7 +87,7 @@ the same moments, and `tools/compare.m` compares the pixels. "Visibly different"
 
 All open: Home with week and streak, History with search, Meetings (microphone and other apps, notes, retry), Appearance, Configuration,
 Sound, About, first-run setup with the model download, the menu bar panel, Shortcuts actions, opt-in usage data (never words or audio),
-saving audio for debugging, and the `macwispr` command with its MCP server.
+the menu bar icon's states, saving audio for debugging, and the `macwispr` command with its MCP server.
 
 Not reachable in 1.4.0, so not planned: the leaderboard page, the Models and Vocabulary pages, and the language menu. 1.4.0 also sets
 cloud speech and text polish to Off at every start.
@@ -83,14 +109,14 @@ The app without the speech model. Target: less than 3.5 MB installed, everything
 
 | Part | 1.4.0 | Now | Budget |
 |---|---:|---:|---:|
-| Program, with speech engine and its shaders | 157.5 MB | 0.88 MB | 1.9 MB |
+| Program, with speech engine, particles and their shaders | 157.5 MB | 0.95 MB | 1.9 MB |
 | Updater | 3.1 MB | about 0.04 MB, in the program | in the program |
 | `macwispr` command | 0.86 MB | none yet | 0.6 MB, or a second name for the program |
 | uv for Python | 27.9 MB | none | none |
 | Icon | 0.52 MB | 0.39 MB | 0.4 MB |
 | Licences, signature, rest | 0.2 MB | 0.03 MB | 0.1 MB |
-| **Installed** | **about 190 MB** | **1.3 MB** | **3.0 MB** |
-| **Download (zip)** | **59.4 MB** | **0.73 MB** | **1.6 MB** |
+| **Installed** | **about 190 MB** | **1.4 MB** | **3.0 MB** |
+| **Download (zip)** | **59.4 MB** | **0.76 MB** | **1.6 MB** |
 
 The numbers will grow as the open parts are added.
 

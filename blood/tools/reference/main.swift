@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-// hudref <out dir> <island|classic|mini> <light|dark> [particles] [live]
+// hudref <out dir> <island|classic|mini> <light|dark> [particles] [tinted] [live]
 // Runs 1.4's own ListeningHUDController through one dictation and saves every frame with its time.
 // live: no frames; the window is shown, and `watch.m` times what reaches the screen.
 @MainActor func run() {
@@ -13,6 +13,7 @@ import SwiftUI
     let state = AppState(), hud = ListeningHUDController.shared
     state.recordingWindowStyle = args[2] == "island" ? .island : args[2] == "mini" ? .mini : .classic
     state.particleTextEnabled = args.contains("particles")
+    if args.contains("tinted") { state.liquidGlassStyle = .tinted }
     let metrics = IslandMetrics(screen: NSScreen.main!)
     let canvas = CGSize(width: IslandMetrics.openWidth + 40, height: metrics.notchHeight + ListeningHUDController.liveMaxHeight + 30)
     let drafts = ["Could you move", "Could you move the meeting to Thursday",

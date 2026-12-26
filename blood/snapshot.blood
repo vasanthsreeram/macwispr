@@ -2,6 +2,7 @@
 /// can be compared with 1.4 (tools/reference, tools/compare.m).
 ///   snapshot hud <times.txt> <out folder> <light|dark> <island|classic|mini>[p]
 ///   snapshot sparks <out folder> <light|dark>
+///   snapshot notices <out.png> <light|dark>
 namespace macwispr.snapshot
 
 const DRAFTS: [str; 4] = [
@@ -40,6 +41,7 @@ priv fn hud(a: Vec<str>) needs { std.sys.Fs, macwispr.hud.Drawing } fails { std.
         let now = std.num.parse_f64(p[2])?
         if p[0] == "metrics" {
             h = macwispr.hud.new(look, std.num.parse_f64(p[1])?, now, line_h, if a[4].ends_with("p") { .Some(1) } else { .None })
+            h.tinted = a[4].ends_with("ct")
             tall = now + 149.0
             continue
         }
@@ -85,6 +87,25 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, s
     let a = std.os.args()
     provide { macwispr.hud.Drawing } {
         if a.len() == 5 && a[0] == "hud" { hud(a)?; return 0 }
+        if a.len() == 3 && a[0] == "notices" {
+            // As `ui-notices.png` from 1.4: seven banners in a column.
+            macwispr.paint.Paint.begin(0)
+            macwispr.paint.Paint.fill(0.0, 0.0, 400.0, 960.0, 0.0, 0.0, macwispr.paint.WINDOW, 1.0)
+            let all: Vec<macwispr.notice.Notice> = [
+                macwispr.notice.nothing_heard(), macwispr.notice.no_audio(), macwispr.notice.needs_accessibility(), macwispr.notice.out_of_memory(),
+                macwispr.notice.getting_ready("Downloading Cohere Nano (475 MB)… 42%"),
+                macwispr.notice.from("The Internet connection appears to be offline.", .Setup), macwispr.notice.from("speech runtime exited during load", .Setup),
+            ]
+            let y: f64 = 0.0
+            for n in all {
+                macwispr.paint.Paint.push(0.0, y, 1.0, 0.0)
+                y += macwispr.notice.draw(n)
+                macwispr.paint.Paint.pop()
+            }
+            macwispr.paint.Paint.end()
+            let _ = macwispr.paint.Paint.png(0, 400.0, 960.0, 2.0, if a[2] == "dark" { 1 } else { 0 }, std.bytes.of_str(a[1]))
+            return 0
+        }
         if a.len() == 3 && a[0] == "sparks" {
             // Nothing goes on the screen.
             let _ = macwispr.particles.Sparks.png(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0, std.bytes.of_str("${a[1]}/first.png"))

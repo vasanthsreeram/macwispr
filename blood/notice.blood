@@ -1,0 +1,219 @@
+/// Messages for people: what happened, what to do, and at most two buttons. The raw error is only in
+/// `details`, for Copy Details. Same words as 1.4 (MacWisprCore/UserNotice.swift).
+namespace macwispr.notice
+
+@derive(Copy, Eq, Show)
+pub enum Action { TryAgain, OpenAccessibility, OpenMicrophone, OpenSpeechSettings, OpenStorage, PasteAgain, CopyDetails }
+
+/// Where an error happened; decides the words when the cause is unknown.
+@derive(Copy, Eq) pub enum Place { Setup, Transcription, Meeting }
+
+pub struct Notice {
+    /// Something did not work. Otherwise nothing was lost.
+    pub problem: bool
+    pub symbol: str
+    pub title: str
+    pub message: str
+    pub actions: Vec<Action> = []
+    pub details: str = ""
+}
+
+pub fn label(a: Action) -> str {
+    match a {
+        .TryAgain => "Try Again"
+        .OpenAccessibility => "Turn On…"
+        .OpenMicrophone => "Microphone Settings…"
+        .OpenSpeechSettings => "Speech Settings…"
+        .OpenStorage => "Manage Storage…"
+        .PasteAgain => "Paste Again"
+        .CopyDetails => "Copy Details"
+    }
+}
+
+/// Seconds until it fades. A problem with a fix stays until it is dismissed.
+pub fn fades(n: Notice) -> Option<f64> {
+    if n.actions.is_empty() { return .Some(5.0) }
+    let fix = n.actions[0] != .CopyDetails
+    if n.problem && fix { .None } else { .Some(8.0) }
+}
+
+priv fn make(problem: bool, symbol: str, title: str, message: str, move actions: Vec<Action>) -> Notice {
+    Notice { problem: problem, symbol: symbol.clone(), title: title.clone(), message: message.clone(), actions: move actions }
+}
+
+pub fn nothing_heard() -> Notice {
+    make(false, "waveform.slash", "Didn’t catch that", "No speech was heard. Hold the shortcut a little longer and speak after the chime.", [])
+}
+
+pub fn no_audio() -> Notice {
+    make(true, "mic.slash.fill", "No sound from the microphone", "Check that the right microphone is selected and that MacWispr may use it.", [.OpenMicrophone])
+}
+
+pub fn needs_accessibility() -> Notice {
+    make(false, "doc.on.clipboard.fill", "Copied. Press ⌘V to paste", "Turn on Accessibility and MacWispr will paste for you next time.", [.OpenAccessibility])
+}
+
+pub fn password_field() -> Notice {
+    make(false, "lock.fill", "Copied. Press ⌘V to paste", "A password field is active, so macOS blocks automatic pasting.", [])
+}
+
+pub fn out_of_memory() -> Notice {
+    make(true, "memorychip.fill", "Not enough free memory", "Quit an app or two that you aren’t using, then try again.", [.TryAgain])
+}
+
+pub fn getting_ready(status: str) -> Notice {
+    let message = if status.is_empty() { "The speech model is still getting ready. Try again in a moment." } else { "$status. You can dictate as soon as this finishes." }
+    make(false, "arrow.down.circle.fill", "Almost ready", message, [])
+}
+
+pub fn no_model() -> Notice {
+    make(true, "waveform.badge.exclamationmark", "Speech model isn’t set up", "MacWispr needs its speech model before you can dictate. Setting it up now.", [.OpenSpeechSettings])
+}
+
+priv fn has(text: str, needles: Vec<str>) -> bool {
+    for n in needles { if text.contains(n) { return true } }
+    false
+}
+
+pub fn memory_error(raw: str) -> bool {
+    let text = raw.lower()
+    if has(text, ["out of memory", "out-of-memory", "memory pressure", "insufficient memory", "not enough memory", "failed to allocate", "couldn't allocate",
+        "could not allocate", "malloc", "metal command buffer", "insufficient resources", "resource limit"]) { return true }
+    // The whole word only: "room" and "zoom" are not memory errors.
+    let padded = " $text "
+    let at: u64 = 0
+    while at < padded.len() {
+        let next = padded.find_from("oom", at) ?? padded.len()
+        if next + 3 >= padded.len() { return false }
+        if !letter_at(padded, next - 1) && !letter_at(padded, next + 3) { return true }
+        at = next + 3
+    }
+    false
+}
+
+priv fn letter_at(text: str, i: u64) -> bool {
+    let b = text.byte(i)
+    (b >= 97 && b <= 122) || b >= 128
+}
+
+/// Plain words for any error.
+pub fn from(raw: str, place: Place) -> Notice {
+    let text = raw.lower()
+    let n = if memory_error(raw) { out_of_memory() } else {
+        if has(text, ["no space left", "disk full", "disk is full", "enough disk space", "errno 28"]) {
+            make(true, "internaldrive.fill", "Your disk is full", "Free up some space, then try again.", [.OpenStorage, .TryAgain])
+        } else { if has(text, ["offline", "not connected", "connection", "network", "timed out", "timeout", "resolve", "dns", "nsurlerrordomain", "host", "ssl", "http 5"]) {
+            make(true, "wifi.exclamationmark", "Download interrupted", "Check your internet connection and try again. It picks up where it stopped.", [.TryAgain])
+        } else { if has(text, ["checksum", "corrupt", "truncated", "invalid header", "unexpected end"]) {
+            make(true, "arrow.clockwise.circle.fill", "The speech model is damaged", "A file didn’t download correctly. Try again to fetch a fresh copy.", [.TryAgain])
+        } else {
+            match place {
+                .Setup => make(true, "waveform.badge.exclamationmark", "Speech model couldn’t start", "Try again. If it keeps happening, switch models in Configuration.", [.TryAgain, .OpenSpeechSettings])
+                .Transcription => make(true, "exclamationmark.bubble.fill", "Couldn’t write that down", "The speech model stopped unexpectedly. Please dictate it again.", [])
+                .Meeting => make(true, "person.2.slash.fill", "Couldn’t transcribe this meeting", "The recording is safe. Choose Transcribe Recording to retry.", [])
+            }
+        } } }
+    }
+    n.details = raw.trim().clone()
+    // At most two buttons: the fix, then the raw error for a bug report.
+    if !n.details.is_empty() && n.actions.len() < 2 { n.actions.push(.CopyDetails) }
+    n
+}
+
+// ---- Drawing ---------------------------------------------------------------------------
+
+const PAD: f64 = 14.0
+const CARD_W: f64 = 360.0
+/// Room for the shadow around the card.
+const SIDE: f64 = 20.0
+const TOP: f64 = 8.0
+const BOTTOM: f64 = 26.0
+pub const W: f64 = 400.0
+/// What a click on the first button, the second button or the cross reports.
+pub const FIRST: u32 = 100
+pub const DISMISS: u32 = 199
+const EMBER: u32 = 0x1FF453B
+
+/// Draws the notice and returns its height, shadow included.
+pub fn draw(n: Notice) -> f64 needs { macwispr.paint.Paint } {
+    let text_w = CARD_W - 2.0 * PAD - 32.0 - 12.0 - 12.0 - 20.0
+    let x = SIDE + PAD + 32.0 + 12.0
+    let title = macwispr.paint.SEMIBOLD
+    let th = macwispr.paint.Paint.para_height(std.bytes.of_str(n.title), text_w, 13.0, title, 0.0, 0)
+    let mh = macwispr.paint.Paint.para_height(std.bytes.of_str(n.message), text_w, 12.0, macwispr.paint.REGULAR, 0.0, 0)
+    let button_h = macwispr.paint.Paint.text_height(12.0, macwispr.paint.MEDIUM) + 10.0
+    let body = th + 3.0 + mh + (if n.actions.is_empty() { 0.0 } else { 3.0 + 6.0 + button_h })
+    let tall = 2.0 * PAD + (if body > 32.0 { body } else { 32.0 })
+    let y = TOP
+    macwispr.paint.Paint.shadow(SIDE, y, CARD_W, tall, 14.0, 14.0, 6.0, 0.22)
+    macwispr.paint.Paint.fill(SIDE, y, CARD_W, tall, 14.0, 14.0, macwispr.paint.CARD, 1.0)
+    macwispr.paint.Paint.stroke(SIDE, y, CARD_W, tall, 14.0, 0.5, macwispr.paint.PRIMARY, 0.10)
+    let tint = if n.problem { EMBER } else { macwispr.paint.SECONDARY }
+    macwispr.paint.Paint.fill(SIDE + PAD, y + PAD, 32.0, 32.0, 99.0, 99.0, tint, 0.14)
+    macwispr.paint.Paint.symbol(std.bytes.of_str(n.symbol), SIDE + PAD + 16.0, y + PAD + 16.0, 15.0, macwispr.paint.SEMIBOLD, tint, 1.0)
+    let ty = y + PAD
+    macwispr.paint.Paint.para(std.bytes.of_str(n.title), x, ty, text_w, 13.0, title, macwispr.paint.PRIMARY, 1.0, 0.0, 0)
+    macwispr.paint.Paint.para(std.bytes.of_str(n.message), x, ty + th + 3.0, text_w, 12.0, macwispr.paint.REGULAR, macwispr.paint.SECONDARY, 1.0, 0.0, 0)
+    let bx = x
+    let by = ty + th + 3.0 + mh + 3.0 + 6.0
+    for i in 0..n.actions.len() {
+        let text = label(n.actions[i])
+        let main = i == 0 && n.actions[i] != .CopyDetails
+        bx += pill(text, bx, by, button_h, main, FIRST + i.to_u32()) + 8.0
+    }
+    let cross = SIDE + CARD_W - PAD - 10.0
+    macwispr.paint.Paint.symbol(std.bytes.of_str("xmark"), cross, y + PAD + 10.0, 10.0, macwispr.paint.BOLD, macwispr.paint.TERTIARY, 1.0)
+    macwispr.paint.Paint.hit(DISMISS, cross - 10.0, y + PAD, 20.0, 20.0, std.bytes.of_str("Dismiss"))
+    TOP + tall + BOTTOM
+}
+
+/// A round button with its text; returns its width.
+priv fn pill(text: str, x: f64, y: f64, h: f64, main: bool, id: u32) -> f64 needs { macwispr.paint.Paint } {
+    let bytes = std.bytes.of_str(text)
+    let tw = (macwispr.paint.Paint.text_width(bytes, 12.0, macwispr.paint.MEDIUM) * 2.0).ceil() / 2.0
+    let w = tw + 22.0
+    macwispr.paint.Paint.fill(x, y, w, h, 99.0, 99.0, macwispr.paint.PRIMARY, if main { 0.88 } else { 0.08 })
+    macwispr.paint.Paint.text(bytes, x + 11.0, y + 5.0, 12.0, macwispr.paint.MEDIUM, if main { macwispr.paint.WINDOW } else { macwispr.paint.PRIMARY }, 1.0)
+    macwispr.paint.Paint.hit(id, x, y, w, h, bytes)
+    w
+}
+
+const SAMPLES: [(str, Place); 8] = [
+    ("The Internet connection appears to be offline.", .Setup),
+    ("speech runtime exited during load", .Setup),
+    ("error: failed to fetch https://pypi.org: dns error", .Setup),
+    ("checksum mismatch for model.safetensors from github.com", .Setup),
+    ("write failed: No space left on device", .Setup),
+    ("[METAL] Command buffer execution failed: Insufficient Memory", .Transcription),
+    ("Traceback (most recent call last): RuntimeError: boom", .Transcription),
+    ("Cohere Nano: load failed: MetalFailure", .Meeting),
+]
+
+test "a raw error never reaches the message" {
+    for s in SAMPLES {
+        let n = from(s.0, s.1)
+        assert n.details == s.0
+        assert !n.title.contains(s.0)
+        assert !n.message.contains(s.0)
+        assert n.title.len() <= 44
+        assert n.actions.len() <= 2
+    }
+}
+
+test "the cause decides the fix" {
+    let titles: [str; 8] = ["Download interrupted", "Speech model couldn’t start", "Download interrupted", "The speech model is damaged", "Your disk is full",
+        "Not enough free memory", "Couldn’t write that down", "Couldn’t transcribe this meeting"]
+    for i in 0..8u64 { assert from(SAMPLES[i].0, SAMPLES[i].1).title == titles[i] }
+}
+
+test "a problem with a fix stays, the rest fades" {
+    assert fades(out_of_memory()) is .None
+    assert fades(no_audio()) is .None
+    assert fades(nothing_heard()) == .Some(5.0)
+    assert fades(needs_accessibility()) == .Some(8.0)
+}
+
+test "only the word oom is a memory error" {
+    assert memory_error("killed: OOM")
+    assert !memory_error("no room in the zoom call")
+}

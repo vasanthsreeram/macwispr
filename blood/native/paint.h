@@ -18,3 +18,11 @@ NSPanel *mw_clear_panel(void);
 NSRect mw_hud_frame(void);
 void mw_sparks_prepare(void);
 extern bool mw_sparks_offscreen;
+
+// A view that shows a surface and reports clicks on its hits as events.
+@interface MWPaintView : NSView
+@property uint32_t surface;
+@end
+void mw_paint_hits(uint32_t surface, void (^each)(uint32_t id, CGRect where, NSString *name));
+void mw_post(uint32_t kind, NSString *text, double value);
+enum { EV_HIT = 14 };

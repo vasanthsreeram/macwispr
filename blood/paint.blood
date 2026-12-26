@@ -11,6 +11,13 @@ pub extern service Paint {
     fn push(dx: f64, dy: f64, alpha: f64, blur: f64) = "mw_paint_push"
     fn clip(x: f64, y: f64, w: f64, h: f64, top: f64, bottom: f64) = "mw_paint_clip"
     fn pop() = "mw_paint_pop"
+    /// Wrapped text `w` points wide; at most `lines` lines (0: all), `gap` points between them.
+    fn para(text: [u8], x: f64, y: f64, w: f64, size: f64, style: u32, color: u32, alpha: f64, gap: f64, lines: u32) = "mw_paint_para"
+    fn para_height(text: [u8], w: f64, size: f64, style: u32, gap: f64, lines: u32) -> f64 = "mw_para_height"
+    /// The shadow of a box, only outside it.
+    fn shadow(x: f64, y: f64, w: f64, h: f64, radius: f64, blur: f64, dy: f64, alpha: f64) = "mw_paint_shadow"
+    /// A place to click, with its name for VoiceOver. The host answers with a hit event.
+    fn hit(id: u32, x: f64, y: f64, w: f64, h: f64, name: [u8]) = "mw_paint_hit"
     fn text_width(text: [u8], size: f64, style: u32) -> f64 = "mw_text_width"
     fn text_height(size: f64, style: u32) -> f64 = "mw_text_height"
     fn png(surface: u32, w: f64, h: f64, scale: f64, dark: u32, path: [u8]) -> i32 = "mw_paint_png"
@@ -24,6 +31,8 @@ pub const WINDOW: u32 = 3
 pub const CONTROL: u32 = 4
 pub const ACCENT: u32 = 5
 pub const GREEN: u32 = 6
+/// The see-through material of a floating window; a flat colour in pictures.
+pub const CARD: u32 = 11
 pub const BLACK: u32 = 0x1000000
 pub const WHITE: u32 = 0x1FFFFFF
 
