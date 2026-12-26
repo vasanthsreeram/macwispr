@@ -1,18 +1,217 @@
-/// Home: this week and all time. A placeholder; the interface is in `ui.blood`.
+/// Home: the time saved, this week by day, and all time.
 namespace macwispr.home
 
-pub struct Page {}
-
-pub fn new() -> Page { Page {} }
-
-pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
-pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
-    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
-    24.0 + macwispr.ui.header("house.fill", "Home", "Not built yet.", x, 24.0) + 24.0
+pub struct Page {
+    now: macwispr.history.Summary
+    /// Short names of the last seven days, today last.
+    names: Vec<str> = []
+    /// What the numbers were read for: the day and `App.dictations`.
+    today: i64 = -1
+    seen: u64 = 0
 }
 
-pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+const ACTION: u32 = 1000
+
+pub fn new() -> Page { Page { now: macwispr.history.summary([], [], 0) } }
+
+pub fn opened(mut p: Page, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } { refresh(mut p, a) }
+
+priv fn refresh(mut p: Page, a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    let entries = macwispr.history.parse(std.sys.Fs.read_text(a.history_path()) ?? "")
+    let days: Vec<i64> = []
+    for e in entries { days.push(macwispr.recorder.Local.day(macwispr.history.unix(e.timestamp))) }
+    let now = macwispr.host.Host.unix_time()
+    p.today = macwispr.recorder.Local.day(now)
+    p.seen = a.dictations
+    p.now = macwispr.history.summary(entries, days, p.today)
+    p.names.clear()
+    for i in 0..7u64 { p.names.push(macwispr.recorder.date(macwispr.recorder.WEEKDAY, now - (6 - i).to_f64() * 86400.0)) }
+}
+
+pub fn draw(mut p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.seen != a.dictations { refresh(mut p, a) }
+    let (x, w) = macwispr.ui.column(f, 760.0, 32.0)
+    let y: f64 = 24.0
+    y += hero(p, a, x, y, w, f) + 24.0
+    y += stats(p, a, x, y, w) + 24.0
+    y += chart(p, x, y, w) + 24.0
+    y += all_time(p, a, x, y + 8.0, w) + 8.0
+    y + 24.0
+}
+
+/// What the button on the dark card says, or nothing when all is well.
+priv fn action(a: macwispr.app.App) -> str {
+    match a.model {
+        .Loading | .Fetching { .. } => return ""
+        _ => {}
+    }
+    if !a.accessibility { return "Turn On Accessibility" }
+    if !a.shortcut { return "Fix Shortcut" }
+    match a.model { .Missing => "Set Up", .Paused { .. } => "Continue", .Broken => "Try Again", _ => "" }
+}
+
+priv fn white(s: str, x: f64, y: f64, size: f64, style: u32, alpha: f64) -> f64 needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.text(std.bytes.of_str(s), x, y, size, style, macwispr.paint.WHITE, alpha)
+    macwispr.ui.width(s, size, style)
+}
+
+/// Secondary text on the dark card.
+const QUIET: f64 = 0.55
+
+priv fn hero(p: Page, a: macwispr.app.App, x: f64, y: f64, w: f64, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen } {
+    let part: Option<f64> = match a.model { .Fetching { part } => .Some(part), .Loading => .Some(1.0), _ => .None }
+    let small = macwispr.ui.height(13.0, macwispr.paint.MEDIUM)
+    let big = macwispr.ui.height(52.0, macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED + macwispr.paint.TABULAR)
+    let keys = macwispr.ui.height(12.0, macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED) + 4.0
+    let caption = macwispr.ui.height(10.0, 0)
+    let h = 24.0 + 27.0 + 16.0 + small + 4.0 + big + 16.0 + keys + (if part.is_some() { 16.0 + 6.0 + 16.0 + caption } else { 0.0 }) + 24.0
+    macwispr.ui.brand(x, y, w, h, 18.0)
+    let left = x + 24.0
+    let at = y + 24.0
+
+    let (good, word) = a.status()
+    let _ = macwispr.ui.dot(good, word, left, at + 13.5, true)
+    let title = action(a)
+    let right = x + w - 24.0
+    if !title.is_empty() {
+        let tw = macwispr.ui.width(title, 12.0, macwispr.paint.SEMIBOLD)
+        let bh = macwispr.ui.height(12.0, macwispr.paint.SEMIBOLD) + 12.0
+        let over = f.hover == ACTION
+        macwispr.paint.Paint.fill(right - tw - 24.0, at + 13.5 - bh / 2.0, tw + 24.0, bh, 99.0, 99.0, macwispr.paint.WHITE, if over && f.down { 0.75 } else { if over { 0.9 } else { 1.0 } })
+        let _ = macwispr.ui.text_mid(title, right - tw - 12.0, at + 13.5, 12.0, macwispr.paint.SEMIBOLD, macwispr.paint.BLACK)
+        macwispr.paint.Paint.hit(ACTION, right - tw - 24.0, at + 13.5 - bh / 2.0, tw + 24.0, bh, std.bytes.of_str(title))
+    } else {
+        if good && p.now.streak > 1 {
+            let s = "${p.now.streak}-day streak"
+            macwispr.ui.text_right(s, right, at + 13.5, 12.0, macwispr.paint.SEMIBOLD, macwispr.paint.EMBER)
+            macwispr.ui.symbol("flame.fill", right - macwispr.ui.width(s, 12.0, macwispr.paint.SEMIBOLD) - 12.0, at + 13.5, 12.0, macwispr.paint.SEMIBOLD, macwispr.paint.EMBER)
+        }
+    }
+    at += 27.0 + 16.0
+    let _ = white("Time saved this week", left, at, 13.0, macwispr.paint.MEDIUM, QUIET)
+    at += small + 4.0
+    let _ = white(macwispr.history.spent(macwispr.history.saved_at(p.now.week, a.settings.wpm)), left, at, 52.0, macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED + macwispr.paint.TABULAR, 1.0)
+    at += big + 16.0
+    let mid = at + keys / 2.0
+    let line = macwispr.ui.height(13.0, 0)
+    let k = left + white(if a.settings.toggle { "Press" } else { "Hold" }, left, mid - line / 2.0, 13.0, 0, QUIET) + 8.0
+    k += macwispr.ui.keycaps(macwispr.settings.keys(a.settings.dictation), k, mid, 12.0, true) + 8.0
+    let _ = white(if a.settings.toggle { "anywhere, speak, press again." } else { "anywhere, speak, let go." }, k, mid - line / 2.0, 13.0, 0, QUIET)
+    if part is .Some(n) {
+        at += keys + 16.0
+        macwispr.paint.Paint.fill(left, at, w - 48.0, 6.0, 3.0, 3.0, macwispr.paint.WHITE, 0.14)
+        macwispr.paint.Paint.fill(left, at, std.f64.max(6.0, (w - 48.0) * std.f64.clamp(n, 0.0, 1.0)), 6.0, 3.0, 3.0, macwispr.paint.EMBER, 1.0)
+        let word = if a.model == .Loading { "Loading Cohere Nano…" } else { "Downloading Cohere Nano… ${(n * 100.0).to_u64()}%" }
+        let _ = white(word, left, at + 22.0, 10.0, 0, QUIET)
+    }
+    h
+}
+
+priv fn stats(p: Page, a: macwispr.app.App, x: f64, y: f64, w: f64) -> f64 needs { macwispr.ui.Screen } {
+    let each = (w - 24.0) / 3.0
+    let week = p.now.week
+    let _ = stat("Words", macwispr.recorder.number(week.words), "${week.count} dictations", "text.word.spacing", x, y, each)
+    let _ = stat("Spoken", macwispr.history.spent(week.seconds), "audio captured", "waveform", x + each + 12.0, y, each)
+    let speed = if macwispr.history.speed(week) is .Some(n) { "$n" } else { "—" }
+    stat("Speed", speed, "WPM vs ${a.settings.wpm.to_u64()} typing", "gauge.with.dots.needle.67percent", x + 2.0 * (each + 12.0), y, each)
+}
+
+priv fn stat(title: str, value: str, about: str, icon: str, x: f64, y: f64, w: f64) -> f64 needs { macwispr.paint.Paint } {
+    let style = macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED + macwispr.paint.TABULAR
+    let one = macwispr.ui.height(12.0, macwispr.paint.MEDIUM)
+    // A long number gets smaller instead of being cut, down to 0.6.
+    let size = 26.0 * std.f64.clamp((w - 32.0) / std.f64.max(1.0, macwispr.ui.width(value, 26.0, style)), 0.6, 1.0)
+    let two = macwispr.ui.height(26.0, style)
+    let h = 16.0 + one + 8.0 + two + 8.0 + macwispr.ui.height(11.0, 0) + 16.0
+    macwispr.ui.card(x, y, w, h)
+    macwispr.ui.symbol(icon, x + 24.0, y + 16.0 + one / 2.0, 12.0, macwispr.paint.MEDIUM, macwispr.paint.SECONDARY)
+    let _ = macwispr.ui.text(title, x + 38.0, y + 16.0, 12.0, macwispr.paint.MEDIUM, macwispr.paint.SECONDARY)
+    let _ = macwispr.ui.text_mid(value, x + 16.0, y + 24.0 + one + two / 2.0, size, style, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.text(about, x + 16.0, y + 32.0 + one + two, 11.0, 0, macwispr.paint.TERTIARY)
+    h
+}
+
+/// "950", "1.2k", "12k".
+priv fn short(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let tenths = (n.to_f64() / 100.0).round().to_u64()
+    if tenths % 10 == 0 { "${tenths / 10}k" } else { "${tenths / 10}.${tenths % 10}k" }
+}
+
+/// The top of the chart: the next round number.
+priv fn ceiling(most: u64) -> u64 {
+    let step: u64 = 1
+    loop {
+        for k in [1u64, 2, 5] { if most <= step * k * 5 { return (most + step * k - 1) / (step * k) * (step * k) } }
+        step *= 10
+    }
+}
+
+priv fn chart(p: Page, x: f64, y: f64, w: f64) -> f64 needs { macwispr.paint.Paint } {
+    let head = macwispr.ui.height(13.0, macwispr.paint.SEMIBOLD)
+    let empty = p.now.week.words == 0
+    let area: f64 = if empty { 160.0 } else { 170.0 }
+    let h = 20.0 + head + 12.0 + area + 20.0
+    macwispr.ui.card(x, y, w, h)
+    let _ = macwispr.ui.text("Words per day", x + 20.0, y + 20.0, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    macwispr.ui.text_right("Last 7 days", x + w - 20.0, y + 20.0 + head / 2.0, 12.0, 0, macwispr.paint.TERTIARY)
+    let top = y + 20.0 + head + 12.0
+    if empty {
+        let mid = x + w / 2.0
+        macwispr.ui.symbol("waveform", mid, top + 50.0, 22.0, macwispr.paint.MEDIUM, macwispr.paint.TERTIARY)
+        macwispr.ui.text_center("No dictations this week", mid, top + 74.0, 13.0, macwispr.paint.MEDIUM, macwispr.paint.PRIMARY)
+        macwispr.ui.text_center("Your words per day show up here after your first dictation.", mid, top + 98.0, 10.0, 0, macwispr.paint.SECONDARY)
+        return h
+    }
+    let most: u64 = 1
+    for n in p.now.days { if n > most { most = n } }
+    let scale = ceiling(most).to_f64()
+    let column = (w - 40.0) / 7.0
+    // Room for the days below and a number above the highest bar.
+    let floor = top + area - 20.0
+    let tall = area - 20.0 - 18.0
+    for i in 0..7u64 {
+        let n = p.now.days[i]
+        let mid = x + 20.0 + (i.to_f64() + 0.5) * column
+        let today = i == 6
+        if n > 0 {
+            let bar = std.f64.max(2.0, tall * n.to_f64() / scale)
+            let r = std.f64.min(5.0, bar / 2.0)
+            macwispr.paint.Paint.fill(mid - column / 4.0, floor - bar, column / 2.0, bar, r, r, if today { macwispr.paint.EMBER } else { macwispr.paint.PRIMARY }, if today { 1.0 } else { 0.78 })
+            macwispr.ui.text_center(short(n), mid, floor - bar - 4.0 - macwispr.ui.height(10.0, macwispr.paint.MEDIUM), 10.0, macwispr.paint.MEDIUM + macwispr.paint.TABULAR, if today { macwispr.paint.EMBER } else { macwispr.paint.SECONDARY })
+        }
+        if i < p.names.len() { macwispr.ui.text_center(p.names[i], mid, floor + 6.0, 11.0, 0, macwispr.paint.SECONDARY) }
+    }
+    h
+}
+
+priv fn all_time(p: Page, a: macwispr.app.App, x: f64, y: f64, w: f64) -> f64 needs { macwispr.ui.Screen } {
+    let style = macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED + macwispr.paint.TABULAR
+    let one = macwispr.ui.height(17.0, style)
+    let h = 16.0 + one + 2.0 + macwispr.ui.height(11.0, 0) + 16.0
+    let _ = macwispr.ui.text("All time", x + 16.0, y - 18.0, 11.0, macwispr.paint.MEDIUM, macwispr.paint.TERTIARY)
+    macwispr.ui.card(x, y, w, h)
+    let each = (w - 32.0) / 3.0
+    let values: [str; 3] = [macwispr.recorder.number(p.now.all.words), macwispr.recorder.number(p.now.all.count), macwispr.history.spent(macwispr.history.saved_at(p.now.all, a.settings.wpm))]
+    let titles: [str; 3] = ["Words", "Dictations", "Time saved"]
+    for i in 0..3u64 {
+        let mid = x + 16.0 + (i.to_f64() + 0.5) * each
+        macwispr.ui.text_center(values[i], mid, y + 16.0, 17.0, style, macwispr.paint.PRIMARY)
+        macwispr.ui.text_center(titles[i], mid, y + 18.0 + one, 11.0, 0, macwispr.paint.SECONDARY)
+        if i > 0 { macwispr.paint.Paint.fill(x + 16.0 + i.to_f64() * each, y + h / 2.0 - 14.0, 1.0, 28.0, 0.0, 0.0, macwispr.paint.PRIMARY, 0.08) }
+    }
+    h
+}
+
+pub fn on_hit(mut _p: Page, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id != ACTION { return }
+    if !a.accessibility || !a.shortcut { a.want(.Repair); return }
+    match a.model {
+        .Missing | .Paused { .. } => a.want(.FetchModel)
+        .Broken => a.want(.LoadModel)
+        _ => {}
+    }
+}
 
 pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
 
@@ -20,4 +219,23 @@ pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) nee
 
 pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
 
-pub fn tick(mut _p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } { false }
+/// At midnight the week moves on.
+pub fn tick(mut p: Page, mut a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } {
+    if macwispr.recorder.Local.day(macwispr.host.Host.unix_time()) == p.today { return false }
+    refresh(mut p, a)
+    true
+}
+
+test "numbers over the bars are short" {
+    assert short(950) == "950"
+    assert short(1000) == "1k"
+    assert short(1234) == "1.2k"
+    assert short(12000) == "12k"
+}
+
+test "the chart ends at a round number" {
+    assert ceiling(1) == 1
+    assert ceiling(7) == 8
+    assert ceiling(430) == 500
+    assert ceiling(1234) == 1500
+}

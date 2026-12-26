@@ -1,0 +1,457 @@
+/// Records meetings, has them transcribed one after the other, and keeps the folder `Meetings` in order.
+/// `native/meeting.m` does the sound. The page in `meetings.blood` only shows what is here.
+namespace macwispr.recorder
+
+pub extern service Sound {
+    /// 0 when it records, -1 when the file cannot be made, else the length of the reason in `why`.
+    fn open(source: u32, path: [u8], device: [u8], mut why: [u8]) -> i64 = "mw_meeting_open"
+    fn close() -> u32 = "mw_meeting_close"
+    fn level(source: u32) -> f64 = "mw_meeting_level"
+    fn peak(source: u32) -> f64 = "mw_meeting_peak"
+    fn failed() -> u32 = "mw_meeting_failed"
+    fn gaps(source: u32, mut out: [u8]) -> i64 = "mw_meeting_gaps"
+    fn transcribe(folder: [u8], source: u32) = "mw_meeting_transcribe"
+    fn save(folder: [u8]) = "mw_meeting_export"
+    fn cancel() = "mw_meeting_cancel"
+    fn play_open(path: [u8]) -> f64 = "mw_player_open"
+    fn play_toggle() = "mw_player_toggle"
+    fn playing() -> u32 = "mw_player_playing"
+    fn position() -> f64 = "mw_player_position"
+}
+
+pub extern service Local {
+    /// The user's calendar day, counted from 1970.
+    fn day(at: f64) -> i64 = "mw_local_day"
+    fn date(style: u32, at: f64, mut out: [u8]) -> i64 = "mw_date_text"
+    fn number(n: u64, mut out: [u8]) -> i64 = "mw_number_text"
+    fn has(text: [u8], query: [u8]) -> u32 = "mw_text_has"
+    fn free_space(path: [u8]) -> i64 = "mw_free_space"
+    fn trash(path: [u8]) -> i32 = "mw_trash"
+    fn reveal(path: [u8]) = "mw_reveal"
+    fn open_folder(path: [u8]) = "mw_open_folder"
+    fn tool(mut out: [u8]) -> i64 = "mw_tool_path"
+    fn tool_linked() -> u32 = "mw_tool_linked"
+    fn tool_link(mut out: [u8]) -> i64 = "mw_tool_link"
+    fn write(path: [u8], data: [u8]) -> i32 = "mw_write"
+    fn now() -> f64 = "mw_unix_time"
+}
+
+// Styles of `Local.date`.
+pub const DAY: u32 = 0
+pub const TIME: u32 = 1
+pub const LONG: u32 = 2
+pub const WEEKDAY: u32 = 3
+const ID: u32 = 4
+const TITLE: u32 = 5
+
+/// Events of `native/meeting.m`, all between these two.
+pub const FIRST_EVENT: u32 = 40
+pub const LAST_EVENT: u32 = 47
+
+priv fn told(buffer: Vec<u8>, n: i64) -> str { if n <= 0 { "" } else { std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? "" } }
+
+pub fn date(style: u32, at: f64) -> str needs { Local } {
+    let b = Vec.filled<u8>(128, 0)
+    let n = Local.date(style, at, mut b)
+    told(b, n)
+}
+
+pub fn number(n: u64) -> str needs { Local } {
+    let b = Vec.filled<u8>(64, 0)
+    let k = Local.number(n, mut b)
+    told(b, k)
+}
+
+/// The path of the `macwispr` command, or nothing when this app has none.
+pub fn tool() -> Option<str> needs { Local } {
+    let b = Vec.filled<u8>(2048, 0)
+    let n = Local.tool(mut b)
+    if n <= 0 { .None } else { .Some(told(b, n)) }
+}
+
+const NO_TOOL: str = "/Applications/MacWispr.app/Contents/Helpers/macwispr"
+pub fn tool_or_usual() -> str needs { Local } { tool() ?? NO_TOOL }
+
+/// Links the command and says what happened.
+pub fn link_tool() -> str needs { Local } {
+    let b = Vec.filled<u8>(2048, 0)
+    let n = Local.tool_link(mut b)
+    told(b, n)
+}
+
+/// The meeting being transcribed.
+struct Job {
+    meta: macwispr.meeting.Meta
+    /// Sources still to do, last first.
+    left: Vec<macwispr.meeting.Source>
+    parts: Vec<macwispr.meeting.Segment> = []
+}
+
+pub struct Recorder {
+    /// The data folder.
+    pub folder: str
+    /// Newest first.
+    pub meetings: Vec<macwispr.meeting.Meta> = []
+    /// For each of them, whether its sound is still on the disk.
+    sound: Vec<bool> = []
+    /// Counts up whenever the list was read again.
+    pub changes: u64 = 0
+    /// The meeting being recorded.
+    pub current: Option<macwispr.meeting.Meta> = .None
+    began: f64 = 0.0
+    /// "4:05" while recording.
+    pub elapsed: str = "0:00"
+    /// What happens to an earlier meeting: "Transcribing microphone 40%…". Empty when nothing does.
+    pub status: str = ""
+    /// For the user, in plain words.
+    pub error: str = ""
+    job: Option<Job> = .None
+    waiting: Vec<str> = []
+}
+
+/// What the app has to do after a call: a sound to play.
+@derive(Copy, Eq, Show) pub enum Chime { Quiet, Started, Stopped }
+
+pub fn Recorder.recording(r: Recorder) -> bool { r.current.is_some() }
+
+pub fn path(r: Recorder, id: str) -> str { "${r.folder}/Meetings/$id" }
+
+pub fn find(r: Recorder, id: str) -> Option<u64> {
+    for i in 0..r.meetings.len() { if r.meetings[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+priv fn text_file(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+priv fn put(path: str, text: str) -> bool needs { Local } { Local.write(std.bytes.of_str(path), std.bytes.of_str(text)) == 0 }
+
+priv fn store(r: Recorder, m: macwispr.meeting.Meta) -> bool needs { Local } { put("${path(r, m.id)}/meeting.json", macwispr.meeting.write(m)) }
+
+/// The folder's name counts, whatever the file inside says, so that nothing outside `Meetings` is ever touched.
+priv fn read(r: Recorder, id: str) -> Option<macwispr.meeting.Meta> needs { std.sys.Fs } {
+    let .Some(m) = macwispr.meeting.read(text_file("${path(r, id)}/meeting.json")) else { return .None }
+    m.id = id.clone()
+    .Some(move m)
+}
+
+pub fn transcript(r: Recorder, id: str) -> Option<macwispr.meeting.Transcript> needs { std.sys.Fs } {
+    macwispr.meeting.read_transcript(text_file("${path(r, id)}/transcript.json"))
+}
+
+/// Reads the list from the disk again.
+pub fn reload(mut r: Recorder) needs { std.sys.Fs } {
+    let all: Vec<macwispr.meeting.Meta> = []
+    let found = std.sys.Fs.list("${r.folder}/Meetings") ?? []
+    for e in found {
+        if e.name.starts_with(".") { continue }
+        if read(r, e.name) is .Some(m) { all.push(m.clone()) }
+    }
+    all.sort_by { a, b => b.startedAt.cmp(a.startedAt) }
+    r.sound.clear()
+    for m in all {
+        let dir = path(r, m.id)
+        r.sound.push(there("$dir/mic.pcm") || there("$dir/system.pcm") || there("$dir/mic.m4a") || there("$dir/system.m4a"))
+    }
+    r.meetings = move all
+    r.changes += 1
+}
+
+/// Call once at the start. Meetings that were being recorded or transcribed when the app went away keep their sound and are marked.
+pub fn open(folder: str) -> Recorder needs { Local, std.sys.Fs } {
+    let r = Recorder { folder: folder.clone() }
+    try { std.sys.Fs.make_dir_all("$folder/Meetings")? } catch { std.sys.IoError { .. } => {} }
+    let _ = put("$folder/AGENTS.md", macwispr.meeting.readme(folder, tool_or_usual()))
+    reload(mut r)
+    for i in 0..r.meetings.len() {
+        let m = r.meetings[i].clone()
+        if m.state() != .Recording && m.state() != .Processing { continue }
+        m.status = "interrupted"
+        if m.endedAt is .None {
+            let bytes = std.num.max(size(r, m.id, "mic.pcm"), size(r, m.id, "system.pcm"))
+            m.durationSeconds = bytes.to_f64() / 32000.0
+            m.endedAt = .Some(macwispr.history.stamp(macwispr.history.unix(m.startedAt) + m.durationSeconds))
+        }
+        let _ = store(r, m)
+        r.meetings[i] = move m
+    }
+    r
+}
+
+priv fn size(r: Recorder, id: str, name: str) -> u64 needs { std.sys.Fs } {
+    let .Ok(s) = (try std.sys.Fs.stat("${path(r, id)}/$name")) else { return 0 }
+    s.len
+}
+
+// ---- Recording --------------------------------------------------------------------------------------------
+
+const MIC: u32 = 0
+const APPS: u32 = 1
+
+/// Opens one source. A reason when it cannot be recorded; `.None` when it records.
+priv fn listen(source: u32, file: str, device: str) -> Option<str> needs { Sound } {
+    let why = Vec.filled<u8>(1024, 0)
+    let n = Sound.open(source, std.bytes.of_str(file), std.bytes.of_str(device), mut why)
+    if n == 0 { return .None }
+    .Some(if n < 0 { "The recording could not be saved." } else { told(why, n) })
+}
+
+/// Allowed while an earlier meeting is still being transcribed. `device` is the chosen microphone, empty for the system's.
+pub fn start(mut r: Recorder, mic: bool, apps: bool, device: str) -> Chime needs { Sound, Local, std.sys.Fs } {
+    if r.recording() { return .Quiet }
+    r.error = ""
+    if !mic && !apps { r.error = "Turn on the microphone, other apps' audio, or both."; return .Quiet }
+    let now = Local.now()
+    let id = date(ID, now)
+    let dir = path(r, id)
+    // Two meetings within one second: the first keeps its files.
+    if there(dir) { return .Quiet }
+    let m = macwispr.meeting.Meta {
+        id: id.clone(), title: "Meeting ${date(TITLE, now)}", startedAt: macwispr.history.stamp(now), recordMicrophone: mic, recordSystemAudio: apps
+    }
+    let free = Local.free_space(std.bytes.of_str("${r.folder}/Meetings"))
+    if free >= 0 {
+        let fits = macwispr.meeting.minutes(free.to_u64(), (if mic { 1 } else { 0 }) + (if apps { 1 } else { 0 }))
+        if fits < macwispr.meeting.REFUSE {
+            r.error = "Not enough free disk space to record a meeting (room for about $fits min). Free up space and try again."
+            return .Quiet
+        }
+        if fits < macwispr.meeting.WARN { let _ = m.warn("Low disk space: room for only about $fits min of recording. Recording stops if the disk fills up.") }
+    }
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) {
+        r.error = "Couldn’t start recording. The folder for it could not be made."
+        return .Quiet
+    }
+    if mic && listen(MIC, "$dir/mic.pcm", device) is .Some(why) { m.recordMicrophone = false; let _ = m.warn("Microphone: $why") }
+    if apps && listen(APPS, "$dir/system.pcm", "") is .Some(why) { m.recordSystemAudio = false; let _ = m.warn("Other apps' audio: $why") }
+    r.error = std.text.join(m.warnings.clone() ?? [], "\n")
+    if !m.recordMicrophone && !m.recordSystemAudio {
+        // Nothing was recorded, so the folder holds nothing.
+        try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { .. } => {} }
+        return .Quiet
+    }
+    r.began = now
+    r.elapsed = "0:00"
+    let _ = store(r, m)
+    r.current = .Some(move m)
+    reload(mut r)
+    .Started
+}
+
+priv fn stalls(source: u32, track: str) -> Vec<str> needs { Sound } {
+    let b = Vec.filled<u8>(65536, 0)
+    let n = Sound.gaps(source, mut b)
+    macwispr.meeting.stalls(track, told(b, n))
+}
+
+/// Ends the recording and has it transcribed.
+pub fn stop(mut r: Recorder) -> Chime needs { Sound, Local, std.sys.Fs } {
+    let .Some(m) = std.mem.take(mut r.current) else { return .Quiet }
+    let quiet_mic = m.recordMicrophone && Sound.peak(MIC) == 0.0
+    let quiet_apps = m.recordSystemAudio && Sound.peak(APPS) == 0.0
+    let told = if m.recordMicrophone { stalls(MIC, "Microphone") } else { [] }
+    if m.recordSystemAudio { for w in stalls(APPS, "Other apps' audio") { told.push(w.clone()) } }
+    let failed = Sound.close() == 1
+    end(mut m)
+    if failed {
+        m.status = "failed"
+        m.error = .Some("Recording stopped early because the audio could no longer be saved. Free up disk space, then choose Transcribe Recording.")
+        r.error = m.error.clone() ?? ""
+        let _ = store(r, m)
+        reload(mut r)
+        return .Stopped
+    }
+    for w in told { let _ = m.warn(w) }
+    if quiet_apps {
+        let _ = m.warn("Other apps' audio was completely silent. If a call was playing, allow MacWispr in System Settings → Privacy & Security → Screen & System Audio Recording.")
+    }
+    if quiet_mic { let _ = m.warn("The microphone was completely silent. Check MacWispr's Microphone permission.") }
+    m.status = "processing"
+    let _ = store(r, m)
+    r.waiting.push(m.id.clone())
+    reload(mut r)
+    next(mut r)
+    .Stopped
+}
+
+priv fn end(mut m: macwispr.meeting.Meta) needs { Local } {
+    let now = Local.now()
+    m.endedAt = .Some(macwispr.history.stamp(now))
+    m.durationSeconds = std.f64.max(0.0, now - macwispr.history.unix(m.startedAt))
+}
+
+/// The app is about to quit: the sound files are finished, and the meeting can be transcribed next time.
+pub fn quit(mut r: Recorder) needs { Sound, Local } {
+    Sound.cancel()
+    let .Some(m) = std.mem.take(mut r.current) else { return }
+    let _ = Sound.close()
+    end(mut m)
+    m.status = "interrupted"
+    let _ = store(r, m)
+}
+
+/// Adds a warning to the meeting being recorded, once.
+priv fn warn(mut r: Recorder, text: str, show: bool) needs { Local, std.sys.Fs } {
+    let .Some(m) = r.current.clone() else { return }
+    if !m.warn(text) { return }
+    let _ = store(r, m)
+    r.current = .Some(move m)
+    if show { r.error = text.clone() }
+    reload(mut r)
+}
+
+// ---- Transcribing -------------------------------------------------------------------------------------------
+
+/// Whether meeting `i` can be transcribed again: its sound is there and nothing is being done with it.
+pub fn can_retry(r: Recorder, i: u64) -> bool {
+    let m = r.meetings[i]
+    r.sound[i] && m.state() != .Recording && m.state() != .Processing && !busy(r, m.id)
+}
+
+pub fn retry(mut r: Recorder, id: str) needs { Sound, Local, std.sys.Fs } {
+    let .Some(i) = find(r, id) else { return }
+    if !can_retry(r, i) { return }
+    r.waiting.push(id.clone())
+    r.status = "Waiting…"
+    next(mut r)
+}
+
+/// It is being recorded or transcribed, or waits for that.
+pub fn busy(r: Recorder, id: str) -> bool {
+    if r.current is .Some(m) && m.id == id { return true }
+    if r.job is .Some(j) && j.meta.id == id { return true }
+    r.waiting.contains(id)
+}
+
+/// Begins with the next meeting that waits, unless one is being done.
+priv fn next(mut r: Recorder) needs { Sound, Local, std.sys.Fs } {
+    if r.job.is_some() { return }
+    while !r.waiting.is_empty() {
+        let id = r.waiting.remove(0) ?? ""
+        let .Some(m) = read(r, id) else { continue }
+        m.status = "processing"
+        m.error = .None
+        m.model = .Some("Cohere Nano")
+        let _ = store(r, m)
+        let dir = path(r, id)
+        let left: Vec<macwispr.meeting.Source> = []
+        if there("$dir/system.pcm") || there("$dir/system.m4a") { left.push(.System) }
+        if there("$dir/mic.pcm") || there("$dir/mic.m4a") { left.push(.Microphone) }
+        r.job = .Some(Job { meta: move m, left: move left })
+        r.status = "Loading speech model…"
+        reload(mut r)
+        step(mut r)
+        return
+    }
+    r.status = ""
+}
+
+priv fn label(s: macwispr.meeting.Source) -> str { if s == .Microphone { "microphone" } else { "other apps" } }
+
+/// The next track, or all tracks are done: the transcript is saved and then the sound.
+priv fn step(mut r: Recorder) needs { Sound, Local, std.sys.Fs } {
+    let .Some(j) = std.mem.take(mut r.job) else { return }
+    let dir = path(r, j.meta.id)
+    if !j.left.is_empty() {
+        let s = j.left[j.left.len() - 1]
+        Sound.transcribe(std.bytes.of_str(dir), if s == .Microphone { MIC } else { APPS })
+        r.job = .Some(move j)
+        return
+    }
+    // The title may have been changed meanwhile.
+    if read(r, j.meta.id) is .Some(now) { j.meta.title = now.title.clone() }
+    let t = macwispr.meeting.merge(std.mem.take(mut j.parts))
+    j.meta.segmentCount = t.segments.len()
+    j.meta.wordCount = 0
+    for s in t.segments { j.meta.wordCount += macwispr.history.words(s.text) }
+    let ok = put("$dir/transcript.json", macwispr.meeting.write_transcript(t)) && put("$dir/transcript.md", macwispr.meeting.markdown(j.meta, t))
+    r.job = .Some(move j)
+    if !ok { finish(mut r, "No space left on the disk"); return }
+    r.status = "Saving audio…"
+    Sound.save(std.bytes.of_str(dir))
+}
+
+/// `problem` is empty when all went well. The sound is kept after a failure, so it can be tried again.
+priv fn finish(mut r: Recorder, problem: str) needs { Sound, Local, std.sys.Fs } {
+    let .Some(j) = std.mem.take(mut r.job) else { return }
+    if read(r, j.meta.id) is .Some(now) { j.meta.title = now.title.clone() }
+    if problem.is_empty() { j.meta.status = "done" } else {
+        let n = macwispr.notice.from(problem, .Meeting)
+        j.meta.status = "failed"
+        j.meta.error = .Some("${n.title}. ${n.message}")
+    }
+    let _ = store(r, j.meta)
+    reload(mut r)
+    next(mut r)
+}
+
+/// An event between `FIRST_EVENT` and `LAST_EVENT`. Returns a sound when the recording had to stop.
+pub fn on_event(mut r: Recorder, kind: u32, value: f64, text: str) -> Chime needs { Sound, Local, std.sys.Fs } {
+    match kind {
+        40 => {
+            if r.current.is_none() { return .Quiet }
+            r.elapsed = macwispr.meeting.clock(std.f64.max(0.0, Local.now() - r.began))
+            // The disk is full: keep what is saved instead of recording into nothing.
+            if Sound.failed() == 1 { return stop(mut r) }
+        }
+        41 => {
+            let what = value.to_u32()
+            if what == 1 { warn(mut r, "The selected microphone disconnected; the meeting continued with the system default microphone.", true) }
+            if what == 2 { warn(mut r, "Microphone stopped after an audio device change and could not restart: $text", true) }
+            if what == 3 { warn(mut r, "Other apps' audio stopped after an audio device change and could not restart: $text", true) }
+        }
+        42 => warn(mut r, "The Mac slept during the meeting. The recording skips the time it was asleep.", false)
+        43 => if r.job is .Some(_) {
+            // "from to text"
+            let a = text.find(" ") ?? 0
+            let b = text.find_from(" ", a + 1) ?? 0
+            if a == 0 || b <= a { return .Quiet }
+            let from = std.num.parse_f64(text[..a]) ?? 0.0
+            let to = std.num.parse_f64(text[a + 1..b]) ?? from
+            let j = std.mem.take(mut r.job)
+            if move j is .Some(job) {
+                job.parts.push(macwispr.meeting.Segment { start: from, end: to, source: if value == 0.0 { "microphone" } else { "system" }, text: text[b + 1..].clone() })
+                r.job = .Some(move job)
+            }
+        }
+        44 => if r.job is .Some(j) && !j.left.is_empty() {
+            r.status = "Transcribing ${label(j.left[j.left.len() - 1])} ${(std.f64.clamp(value, 0.0, 1.0) * 100.0).round().to_u64()}%…"
+        }
+        45 => {
+            if !text.is_empty() { finish(mut r, text); return .Quiet }
+            let j = std.mem.take(mut r.job)
+            if move j is .Some(job) {
+                let _ = try job.left.pop()
+                r.job = .Some(move job)
+                step(mut r)
+            }
+        }
+        46 => finish(mut r, text)
+        _ => {}
+    }
+    .Quiet
+}
+
+// ---- Changes by the user --------------------------------------------------------------------------------------
+
+/// Also writes the title into `transcript.md`. Works while the meeting is recorded or transcribed.
+pub fn rename(mut r: Recorder, id: str, title: str) needs { Local, std.sys.Fs } {
+    let t = title.trim()
+    let .Some(m) = read(r, id) else { return }
+    if t.is_empty() { return }
+    m.title = t.clone()
+    let _ = store(r, m)
+    if transcript(r, id) is .Some(all) { let _ = put("${path(r, id)}/transcript.md", macwispr.meeting.markdown(m, all)) }
+    let c = std.mem.take(mut r.current)
+    if move c is .Some(now) {
+        if now.id == id { now.title = t.clone() }
+        r.current = .Some(move now)
+    }
+    reload(mut r)
+}
+
+/// Moves the whole meeting to the Trash.
+pub fn delete(mut r: Recorder, id: str) needs { Local, std.sys.Fs } {
+    if id.is_empty() || busy(r, id) || find(r, id) is .None { return }
+    if Local.trash(std.bytes.of_str(path(r, id))) != 0 { r.error = "The meeting could not be moved to the Trash." }
+    reload(mut r)
+}

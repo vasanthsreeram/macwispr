@@ -177,8 +177,8 @@ pub fn on_scroll(mut w: Window, mut a: macwispr.app.App, top: f64) needs { macwi
         .Meetings => macwispr.meetings.on_scroll(mut w.meetings, mut a, w.top)
         .About => macwispr.about.on_scroll(mut w.about, mut a, w.top)
     }
-    // Only History is long enough to draw in parts.
-    if w.pane == .History { draw(mut w, mut a) }
+    // Only these are long enough to draw in parts.
+    if w.pane == .History || w.pane == .Meetings { draw(mut w, mut a) }
 }
 
 /// "in", "out" or "down" over a hit of the page or the sidebar.
