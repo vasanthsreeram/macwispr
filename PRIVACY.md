@@ -172,6 +172,10 @@ The board may include a few **seeded demo speakers** so the page is not empty; t
 
 ---
 
+## Text cursor position
+
+With **Particle animation** on, MacWispr asks the app you are dictating into where its text cursor or text field is on screen, so words can fly there. It reads positions only, never the contents, and nothing about it is stored or sent. Turn it off in Settings → Appearance.
+
 ## Summary
 
 1. **Local by default** for speech-to-text.  

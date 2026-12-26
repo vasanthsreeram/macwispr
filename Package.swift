@@ -17,7 +17,7 @@ let package = Package(
         .package(url: "https://github.com/huggingface/swift-huggingface.git", from: "0.9.0"),
     ],
     targets: [
-        // Cohere Transcribe on nanoattention's Metal kernels (static library).
+        // Cohere Transcribe on mlx-asm (static library).
         // Rebuild with scripts/build-cohere-engine.sh.
         .binaryTarget(name: "CohereASR", path: "Vendor/CohereASR.xcframework"),
         .target(

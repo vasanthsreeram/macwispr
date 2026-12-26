@@ -24,7 +24,7 @@ The domains reach the Workers through routes; their DNS still points at the old 
 `fuckwisprflow` and `macwispr`. **Keep those projects**: deleting them breaks the DNS target.
 Removing the routes rolls a site back to its last Pages deployment. Do not deploy to Pages.
 
-- **1.4.0: two on-device models** — **Cohere Nano** (in process, nanoattention Metal kernels, macOS 15+, default for new installs) and Parakeet Redux. See [RELEASE_1.4.0.md](docs/context/RELEASE_1.4.0.md). Show errors only through `UserNotice`.
+- **1.4.0: two on-device models** — **Cohere Nano** (in process, mlx-asm engine, macOS 15+, default for new installs) and Parakeet Redux. See [RELEASE_1.4.0.md](docs/context/RELEASE_1.4.0.md). Show errors only through `UserNotice`.
 - **1.3.0: one model, nothing to configure** — Moondream **Parakeet Redux** via the Photon
   runtime (Python sidecar, installed on first launch by the bundled `uv`). See
   [RELEASE_1.3.0.md](docs/context/RELEASE_1.3.0.md). Qwen / Parakeet v3 / cloud code paths

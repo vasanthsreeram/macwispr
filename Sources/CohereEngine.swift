@@ -2,7 +2,7 @@ import CohereASR
 import Foundation
 import MacWisprCore
 
-/// Cohere Transcribe 2 Nano on nanoattention's Metal kernels, inside the app.
+/// Cohere Transcribe 2 Nano on mlx-asm (our C + Metal engine), inside the app.
 /// Calls are serialized: the C handle is not thread-safe.
 final class CohereEngine: @unchecked Sendable {
     struct EngineError: LocalizedError {
@@ -28,7 +28,7 @@ final class CohereEngine: @unchecked Sendable {
         model = nil
     }
 
-    /// "metal3", "metal4" or "metal4+mpp" (for diagnostics).
+    /// "metal3", "metal4" or "metal4+mpp-q8" (for diagnostics).
     var backendName: String {
         lock.lock(); defer { lock.unlock() }
         guard let model else { return "closed" }

@@ -18,6 +18,7 @@ actor TranscriptionEngine {
     /// Loaded alongside Qwen for VAD-guided streaming. Unused for Parakeet.
     private var vadModel: SileroVADModel?
     private var isWarmedUp = false
+    private var didWarmUpLongClips = false
     private(set) var loadedModelId: String?
     private var loadedEngine: ASRModelSize.Engine?
     private var loadedReduxConfiguration: ReduxRuntimeConfiguration?
@@ -162,6 +163,17 @@ actor TranscriptionEngine {
             self.loadedEngine = .cohereMetal
             isWarmedUp = true
             progressHandler(1.0, "Ready")
+            // Longer clips use other GPU programs, and compiling one the first time
+            // takes about a second. Do it now, between dictations, once per launch.
+            if !didWarmUpLongClips {
+                didWarmUpLongClips = true
+                Task.detached(priority: .utility) {
+                    for seconds in [3, 6, 12, 28] {
+                        let tone = (0..<seconds).flatMap { _ in Self.warmUpTone }
+                        _ = try? engine.transcribe(samples: tone, language: "en")
+                    }
+                }
+            }
 
         case .photonParakeet:
             vadModel = nil

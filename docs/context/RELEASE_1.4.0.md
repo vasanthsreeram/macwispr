@@ -1,6 +1,6 @@
 # MacWispr 1.4.0 — Cohere Nano, readable errors, Redux install fix
 
-**Status:** release candidate, not published.
+**Status:** released 26 Dec 2026.
 
 ## Fixed
 - **New Parakeet Redux installs failed** from 15 Dec 2026 with
@@ -15,7 +15,7 @@
 
 ## New
 - **Cohere Nano** (Cohere Transcribe 2 Nano, 450M, Apache 2.0): runs in the app on
-  nanoattention's Metal kernels, no Python. Needs macOS 15. Default for new installs;
+  mlx-asm, our C + Metal engine, no Python. Needs macOS 15. Default for new installs;
   people on Redux keep it and get an offer on Home.
 - Weights (473 MB) are SHA-256 checked, resume after interruption, and download while
   dictation keeps working (`CohereModelStore`).
@@ -34,7 +34,31 @@ test build running, it had the same WER with median 48 ms and p95 185 ms.
 
 Clean read English only. Noisy, conversational and other languages are not measured.
 
-## Engine
-`Vendor/CohereASR.xcframework` is built by `scripts/build-cohere-engine.sh` from
-nanoattention v0.3.91 (MIT). The app only uses the C header `cohere_asr.h`, so another
-engine with the same interface can replace it.
+## Engine: mlx-asm (replaced nanoattention before release)
+`Vendor/CohereASR.xcframework` is built by `scripts/build-cohere-engine.sh` from mlx-asm
+`1f83538`. Same C header (`cohere_asr.h`) as nanoattention v0.3.91, which it derives from in
+part (MIT). Same 100 clips, alternating runs on a shared M5; the text was identical on all 100:
+
+| | nanoattention | mlx-asm |
+|---|---:|---:|
+| Memory after loading | 794 MB | 97 MB |
+| Peak memory | 986 MB | 147-169 MB |
+| Median, one pass | 40-46 ms | 38-39 ms |
+| Median, final pass after live drafts | 44 ms | 23 ms |
+| WER | 1.33% | 1.33% |
+
+Also identical on an M3 Ultra with macOS 15.6 (Metal 3 path): 15.6 vs 15.5 ms median, peak
+504 vs 420 MB. Not measured: M1, M2, M4, macOS 14.
+
+A new clip length compiles a GPU program once per Mac (about 1 s), so the app warms up
+1, 3, 6, 12 and 28 s clips after loading.
+
+## Recording window
+- **Island** style: grows out of the notch with the live words. Classic stays the default.
+- **Particle animation** (Settings > Appearance): words form from particles, then fly to the
+  text cursor. Off with Reduce Motion.
+- Browsers and Electron apps only report their text cursor after another app asks
+  (`CursorReporting`). MacWispr asks only in apps the user dictates in and undoes it on quit.
+  Only positions are read, never the field's text.
+- Dictation: the mic opens while the model reloads, the last words are always transcribed,
+  and text is inserted before debug files are written.
