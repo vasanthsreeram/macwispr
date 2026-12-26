@@ -126,11 +126,12 @@ jobs:
         run: |
           if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
             echo "Skipping Cloudflare deploy (CLOUDFLARE_API_TOKEN not set). Deploy manually:"
-            echo "  wrangler pages deploy website --project-name=fuckwisprflow"
+            echo "  cd website && wrangler pages deploy . --project-name=fuckwisprflow --branch=main"
             exit 0
           fi
           npm install -g wrangler
-          wrangler pages deploy website --project-name=fuckwisprflow
+          # From website/, or the /download function is left out.
+          cd website && wrangler pages deploy . --project-name=fuckwisprflow --branch=main
 
       - name: Commit appcast to main
         run: |
