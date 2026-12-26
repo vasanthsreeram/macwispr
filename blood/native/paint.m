@@ -90,7 +90,7 @@ void mw_paint_pop(void) { add(OP_POP); }
 
 // ---- Fonts and colours -------------------------------------------------------------
 
-static NSFont *font(double size, uint32_t weight, uint32_t design, uint32_t tabular) {
+NSFont *mw_font(double size, uint32_t weight, uint32_t design, uint32_t tabular) {
     static NSMutableDictionary<NSNumber *, NSFont *> *cache;
     if (!cache) cache = [NSMutableDictionary new];
     NSNumber *key = @((uint64_t)lround(size * 64) << 24 | weight << 16 | design << 8 | tabular);
@@ -137,14 +137,14 @@ static CTLineRef line(NSString *text, NSFont *f, NSColor *c) {
 
 double mw_text_width(const uint8_t *text, uint64_t n, double size, uint32_t style) {
     NSString *s = [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] ?: @"";
-    CTLineRef l = line(s, font(size, style & 255, style >> 8 & 255, style >> 16 & 255), nil);
+    CTLineRef l = line(s, mw_font(size, style & 255, style >> 8 & 255, style >> 16 & 255), nil);
     double w = CTLineGetTypographicBounds(l, NULL, NULL, NULL);
     CFRelease(l);
     return w;
 }
 
 double mw_text_height(double size, uint32_t style) {
-    NSFont *f = font(size, style & 255, style >> 8 & 255, style >> 16 & 255);
+    NSFont *f = mw_font(size, style & 255, style >> 8 & 255, style >> 16 & 255);
     return ceil(f.ascender) + ceil(-f.descender) + f.leading;
 }
 
@@ -182,6 +182,8 @@ void mw_paint_replay(uint32_t surface) {
     CGContextRef c = NSGraphicsContext.currentContext.CGContext;
     int depth = 0;
     bool layers[32] = {0};
+    double blurs[33] = {0}; // of the text, in points
+    double scale = fabs(CGContextGetCTM(c).a);
     for (uint32_t i = 0; i < l->n; i++) {
         Op *o = &l->ops[i];
         switch (o->op) {
@@ -205,14 +207,30 @@ void mw_paint_replay(uint32_t surface) {
             }
             case OP_TEXT: {
                 NSString *s = [[NSString alloc] initWithBytes:l->bytes + o->text length:o->text_n encoding:NSUTF8StringEncoding] ?: @"";
-                NSFont *f = font(o->a, o->weight, o->design, o->flags);
+                NSFont *f = mw_font(o->a, o->weight, o->design, o->flags);
                 CTLineRef t = line(s, f, color(o->color, o->alpha));
                 CGContextSaveGState(c);
                 CGContextSetTextMatrix(c, CGAffineTransformIdentity);
                 CGContextTranslateCTM(c, o->x, o->y + ceil(f.ascender));
                 CGContextScaleCTM(c, 1, -1);
-                CGContextSetTextPosition(c, 0, 0);
-                CTLineDraw(t, c);
+                double soft = blurs[MIN(depth, 32)] * scale; // in pixels
+                if (soft < 0.15) {
+                    CGContextSetTextPosition(c, 0, 0);
+                    CTLineDraw(t, c);
+                } else {
+                    // A blur of a pixel or less: the sum of copies a pixel apart, with Gaussian weights.
+                    int r = soft < 0.6 ? 1 : 2;
+                    double sum = 0, weight[5];
+                    for (int i = -r; i <= r; i++) sum += weight[i + r] = exp(-i * i / (2 * soft * soft));
+                    CGContextBeginTransparencyLayer(c, NULL);
+                    CGContextSetBlendMode(c, kCGBlendModePlusLighter);
+                    for (int i = -r; i <= r; i++) for (int j = -r; j <= r; j++) {
+                        CGContextSetAlpha(c, weight[i + r] * weight[j + r] / (sum * sum));
+                        CGContextSetTextPosition(c, i / scale, j / scale);
+                        CTLineDraw(t, c);
+                    }
+                    CGContextEndTransparencyLayer(c);
+                }
                 CGContextRestoreGState(c);
                 CFRelease(t);
                 break;
@@ -234,6 +252,7 @@ void mw_paint_replay(uint32_t surface) {
                 if (depth < 32) layers[depth] = o->alpha < 1;
                 if (o->alpha < 1) { CGContextSetAlpha(c, MAX(0, o->alpha)); CGContextBeginTransparencyLayer(c, NULL); }
                 depth++;
+                if (depth <= 32) blurs[depth] = o->a;
                 break;
             case OP_CLIP: {
                 CGPathRef p = box(o->x, o->y, o->w, o->h, o->a, o->b);

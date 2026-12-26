@@ -1,0 +1,129 @@
+/// Particle text: new words gather out of particles, and the finished text streams to the cursor.
+/// Same motion as 1.4 (Sources/ParticleTextOverlay.swift); `native/sparks.m` draws it.
+namespace macwispr.particles
+
+pub extern service Sparks {
+    /// 1 when there is a graphics chip and the user has not asked for less motion.
+    fn available() -> u32 = "mw_sparks_available"
+    /// Ink of `text` on a grid of one point, as x, y pairs from the top left of its line. Returns the pairs.
+    fn ink(text: [u8], mut out: [f32]) -> u64 = "mw_sparks_ink"
+    /// A word on the recording window. `x`, `y` count from the window's top left.
+    fn form(id: u64, particles: [f32], started: f64, x: f64, y: f64, dark: u32) = "mw_sparks_form"
+    fn move_to(id: u64, x: f64, y: f64) = "mw_sparks_move"
+    fn drop(id: u64) = "mw_sparks_drop"
+    /// Text on its way to the cursor, in screen points, inside the box `x`, `y`, `w`, `h`.
+    fn fly(particles: [f32], started: f64, dark: u32, x: f64, y: f64, w: f64, h: f64) = "mw_sparks_fly"
+    fn stop_forming() = "mw_sparks_stop_forming"
+    fn png(now: f64, x: f64, y: f64, w: f64, h: f64, scale: f64, dark: u32, path: [u8]) -> i32 = "mw_sparks_png"
+}
+
+/// From the first particle to a readable word.
+pub const FORMING: f64 = 0.42
+const WORD_MOST: u64 = 260
+const FLIGHT_MOST: u64 = 7000
+/// Floats of one particle: start, target, seed, delay, size.
+const FLOATS: u64 = 8
+
+@derive(Copy, Eq, Show) pub struct Box { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub struct Piece { pub text: str, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// Numbers from 0 to 1 that repeat for the same seed.
+@derive(Copy) pub struct Dice { pub state: u64 }
+
+pub fn Dice.roll(mut d: Dice) -> f64 {
+    d.state = d.state.wrapping_add(0x9E3779B97F4A7C15)
+    let z = d.state
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)
+    z = z ^ (z >> 31)
+    (z >> 40).to_f64() / 16777216.0
+}
+
+priv fn between(mut d: Dice, lo: f64, hi: f64) -> f64 { lo + (hi - lo) * d.roll() }
+
+/// At most `WORD_MOST` ink positions of a word, picked at random.
+priv fn ink(text: str, mut d: Dice) -> Vec<(f32, f32)> needs { Sparks } {
+    let raw = Vec.filled<f32>(65536, 0.0)
+    let n = Sparks.ink(std.bytes.of_str(text), mut raw)
+    let all: Vec<(f32, f32)> = []
+    for i in 0..n { all.push((raw[i * 2], raw[i * 2 + 1])) }
+    if n <= WORD_MOST { return all }
+    for i in 0..WORD_MOST {
+        let j = i + (d.roll() * (n - i).to_f64()).to_u64()
+        let kept = all[i]
+        all[i] = all[j]
+        all[j] = kept
+    }
+    all.slice(0, WORD_MOST)
+}
+
+/// Particles that swirl in from around the word and settle on its letters.
+pub fn forming(word: str, mut d: Dice) -> Vec<f32> needs { Sparks } {
+    let out: Vec<f32> = []
+    for p in ink(word, mut d) {
+        let angle = between(mut d, 0.0, 6.283185307179586)
+        let distance = 5.0 + 15.0 * d.roll().sqrt()
+        out.push((p.0.to_f64() + std.f64.cos(angle) * distance).to_f32())
+        out.push((p.1.to_f64() + std.f64.sin(angle) * distance * 0.6).to_f32())
+        out.push(p.0)
+        out.push(p.1)
+        out.push(d.roll().to_f32())
+        out.push(d.roll().to_f32())
+        out.push(between(mut d, 0.0, 0.12).to_f32())
+        out.push(1.25)
+    }
+    out
+}
+
+pub fn around(pieces: Vec<Piece>) -> Box {
+    let b = Box { x: pieces[0].x, y: pieces[0].y, w: pieces[0].w, h: pieces[0].h }
+    for p in pieces { b = join(b, Box { x: p.x, y: p.y, w: p.w, h: p.h }) }
+    b
+}
+
+pub fn join(a: Box, b: Box) -> Box {
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    Box { x: x, y: y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y }
+}
+
+/// The words break up and stream to `to`. The left of the text lands at the cursor, the rest along its line.
+pub fn flying(pieces: Vec<Piece>, to: Box, mut d: Dice) -> Vec<f32> needs { Sparks } {
+    let from: Vec<(f64, f64)> = []
+    for p in pieces {
+        for q in ink(p.text, mut d) { from.push((p.x + q.0.to_f64(), p.y + q.1.to_f64())) }
+    }
+    let out: Vec<f32> = []
+    if from.is_empty() { return out }
+    let keep = FLIGHT_MOST.to_f64() / from.len().to_f64()
+    let all = around(pieces)
+    for p in from {
+        if keep < 1.0 && d.roll() >= keep { continue }
+        let across = (p.0 - all.x) / std.f64.max(1.0, all.w)
+        out.push(p.0.to_f32())
+        out.push(p.1.to_f32())
+        out.push((to.x + across * to.w + between(mut d, -2.0, 2.0)).to_f32())
+        out.push((to.y + to.h / 2.0 + between(mut d, -0.5, 0.5) * std.f64.min(18.0, to.h)).to_f32())
+        out.push(d.roll().to_f32())
+        out.push(d.roll().to_f32())
+        let late = d.roll()
+        out.push((across * 0.16 + late * late * 0.16).to_f32())
+        out.push(1.35)
+    }
+    out
+}
+
+test "dice repeat and stay in range" {
+    let a = Dice { state: 7 }
+    let b = Dice { state: 7 }
+    for _ in 0..1000u64 {
+        let x = a.roll()
+        assert x == b.roll()
+        assert x >= 0.0 && x < 1.0
+    }
+}
+
+test "a box around two boxes" {
+    assert join(Box { x: 0.0, y: 5.0, w: 2.0, h: 2.0 }, Box { x: 4.0, y: 1.0, w: 1.0, h: 1.0 }) == Box { x: 0.0, y: 1.0, w: 5.0, h: 6.0 }
+}

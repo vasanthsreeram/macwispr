@@ -12,6 +12,9 @@ const MIN_H: f64 = 44.0
 const MAX_H: f64 = 119.0
 pub const BARS: u64 = 26
 const WORD: u32 = 257 // medium, rounded
+/// Services that draw the window.
+pub bundle Drawing = { macwispr.paint.Paint, macwispr.particles.Sparks }
+
 const FADE: macwispr.motion.Curve = .EaseOut { seconds: 0.30 }
 const REFLOW: macwispr.motion.Curve = .EaseInOut { seconds: 0.16 }
 
@@ -26,6 +29,10 @@ pub struct Word {
     pub shown: macwispr.motion.Value
     /// When `shown` starts; at most the time of the next update.
     pub reveal_at: f64
+    /// Forms out of particles from this time on, instead of fading in.
+    pub sparks_at: Option<f64> = .None
+    /// Its particles are on their way.
+    pub sparked: bool = false
 }
 
 pub struct Hud {
@@ -53,16 +60,27 @@ pub struct Hud {
     /// The timer fades away when the first words come.
     old_timer: str = ""
     timer_out: macwispr.motion.Value
+    /// It keeps this distance from the left edge meanwhile.
+    timer_x: f64 = 0.0
     line_h: f64 = 17.0
+    /// Words form out of particles instead of fading in.
+    pub sparks: bool = false
+    dice: macwispr.particles.Dice = macwispr.particles.Dice { state: 1 }
     is_open: bool = false
+    /// The dictation is over: words and waveform fade where they stand, the check mark comes.
+    leaving: bool = false
+    mark: macwispr.motion.Value
+    wave_row: f64 = 0.0
 }
 
-pub fn new(look: Look, notch_w: f64, notch_h: f64, line_h: f64) -> Hud {
+pub fn new(look: Look, notch_w: f64, notch_h: f64, line_h: f64, sparks: Option<u64>) -> Hud {
     Hud {
         look: look
         notch_w: notch_w
         notch_h: notch_h
         line_h: line_h
+        sparks: sparks.is_some()
+        dice: macwispr.particles.Dice { state: sparks ?? 1 }
         open: macwispr.motion.still(0.0)
         width: macwispr.motion.still(closed_w(notch_w))
         height: macwispr.motion.still(notch_h)
@@ -72,6 +90,7 @@ pub fn new(look: Look, notch_w: f64, notch_h: f64, line_h: f64) -> Hud {
         card: macwispr.motion.still(MIN_H)
         scroll: macwispr.motion.still(0.0)
         timer_out: macwispr.motion.still(0.0)
+        mark: macwispr.motion.still(0.0)
     }
 }
 
@@ -106,25 +125,38 @@ pub fn tokens(text: str) -> Vec<str> {
 }
 
 /// A new draft. Words that stay keep their place; the new tail fades in one after another.
-pub fn say(mut h: Hud, text: str, now: f64) needs { macwispr.paint.Paint } {
+pub fn say(mut h: Hud, text: str, now: f64) needs { Drawing } {
     let incoming = tokens(text)
     let shared: u64 = 0
     while shared < incoming.len() && shared < h.words.len() && same(h.words[shared].text, incoming[shared]) { shared += 1 }
     if shared == incoming.len() && shared == h.words.len() { return }
     let old = std.mem.take(mut h.words)
     let fresh: u64 = 0
-    let heavy = incoming.len() - shared > 12 && incoming[incoming.len() - 1].len() > 1 && is_cjk(std.text.decode_char(incoming[incoming.len() - 1], 0).c)
+    let heavy = incoming.len() - shared > 12
+    for i in shared..incoming.len() { if !is_cjk(std.text.decode_char(incoming[i], 0).c) { heavy = false } }
+    // With particles a whole update lands within about a third of a second, however long it is.
+    let arriving: u64 = 0
+    for i in 0..incoming.len() {
+        let here = i < old.len() && same(old[i].text, incoming[i])
+        if !here || old[i].reveal_at > now { arriving += 1 }
+    }
+    let step = std.f64.min(0.035, 0.32 / std.f64.max(1.0, arriving.to_f64()))
+    let place: u64 = 0
     for i in 0..incoming.len() {
         if i < old.len() && same(old[i].text, incoming[i]) {
             let w = Word { text: incoming[i].clone(), ..old[i].clone() }
             // Still waiting for its turn when this update came: start now.
-            if w.reveal_at > now { w.reveal_at = now; w.shown = macwispr.motion.still(0.0); macwispr.motion.go(mut w.shown, 1.0, FADE, now) }
+            if w.reveal_at > now { place += 1 }
+            if w.reveal_at > now && !h.sparks { w.reveal_at = now; w.shown = macwispr.motion.still(0.0); macwispr.motion.go(mut w.shown, 1.0, FADE, now) }
             h.words.push(move w)
         } else {
             // One word every 54 ms; three signs every 26 ms in a long Chinese tail.
             let turn = if heavy { (fresh / 3).to_f64() * 0.026 } else { fresh.to_f64() * 0.054 }
-            let reveal = now + 0.012 + turn
+            let sparks_at = now + 0.024 + place.to_f64() * step
+            place += 1
+            let reveal = if h.sparks { sparks_at + macwispr.particles.FORMING } else { now + 0.012 + turn }
             let w = Word { id: h.next_id, text: incoming[i].clone(), in_flow: macwispr.motion.still(0.0), shown: macwispr.motion.still(0.0), reveal_at: reveal }
+            if h.sparks { w.sparks_at = .Some(sparks_at) }
             macwispr.motion.go(mut w.in_flow, 1.0, REFLOW, now)
             macwispr.motion.go(mut w.shown, 1.0, FADE, reveal)
             h.next_id += 1
@@ -132,8 +164,62 @@ pub fn say(mut h: Hud, text: str, now: f64) needs { macwispr.paint.Paint } {
             h.words.push(move w)
         }
     }
+    for o in old {
+        let kept = false
+        for w in h.words { if w.id == o.id { kept = true } }
+        if o.sparked && !kept { macwispr.particles.Sparks.drop(o.id) }
+    }
     flow(mut h)
     resize(mut h, now)
+}
+
+/// Where the text column begins in a window `w` points wide, and the line above which words are hidden.
+priv fn column(h: Hud, w: f64) -> (f64, f64) { if h.look == .Island { ((w - LIVE_W) / 2.0, h.notch_h) } else { (0.0, 0.0) } }
+
+/// Starts the particles of words whose turn has come, and keeps the others aimed at their word.
+pub fn tick(mut h: Hud, w: f64, tall: f64, now: f64) needs { Drawing } {
+    let (left, top) = column(h, w)
+    let up = macwispr.motion.at(h.scroll, now)
+    for i in 0..h.words.len() {
+        let .Some(start) = h.words[i].sparks_at else { continue }
+        if now < start || now > start + 1.0 { continue }
+        let x = left + 14.0 + h.words[i].x
+        let y = top + 12.0 + h.words[i].y - up
+        if h.words[i].sparked { macwispr.particles.Sparks.move_to(h.words[i].id, x, y); continue }
+        h.words[i].sparked = true
+        let mid = y + h.line_h / 2.0
+        if mid < top || mid > tall { continue }
+        let p = macwispr.particles.forming(h.words[i].text, mut h.dice)
+        macwispr.particles.Sparks.form(h.words[i].id, p, start, x, y, if h.look == .Island { 1 } else { 0 })
+    }
+}
+
+/// The words that can be seen, in screen points, for the flight to the cursor. `at` is the window's top left.
+pub fn pieces(h: Hud, text: str, at: (f64, f64), w: f64, tall: f64, now: f64) -> Vec<macwispr.particles.Piece> needs { macwispr.paint.Paint } {
+    let out: Vec<macwispr.particles.Piece> = []
+    let (left, top) = column(h, w)
+    let up = macwispr.motion.at(h.scroll, now)
+    for o in h.words {
+        let y = top + 12.0 + o.y - up
+        let mid = y + h.line_h / 2.0
+        if mid < top || mid > tall { continue }
+        out.push(macwispr.particles.Piece { text: o.text.clone(), x: at.0 + left + 14.0 + o.x, y: at.1 + y, w: o.w, h: h.line_h })
+    }
+    if !out.is_empty() { return out }
+    // Mini, or a very short dictation: the text comes out of the middle of the card.
+    let end = text.len()
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if n == 40 { end = i; break }
+        i += std.text.decode_char(text, i).len
+        n += 1
+    }
+    let line = text[0..end].clone()
+    let wide = macwispr.paint.Paint.text_width(std.bytes.of_str(line), 14.0, WORD)
+    let y = if h.look == .Island { top + 4.0 } else { tall / 2.0 - 9.0 }
+    out.push(macwispr.particles.Piece { text: move line, x: at.0 + (w - wide) / 2.0, y: at.1 + y, w: wide, h: 18.0 })
+    out
 }
 
 priv fn same(a: str, b: str) -> bool { a == b || a.lower() == b.lower() }
@@ -173,11 +259,27 @@ pub fn open(mut h: Hud, now: f64) { h.is_open = true; resize(mut h, now) }
 
 pub fn close(mut h: Hud, now: f64) { h.is_open = false; resize(mut h, now) }
 
+/// How it went. The island gives up its words and shrinks to the check mark.
+pub fn finish(mut h: Hud, phase: Phase, status: str, now: f64) {
+    h.phase = phase
+    h.status = status.clone()
+    h.timer = ""
+    if h.look != .Island || h.leaving { return }
+    h.leaving = true
+    h.wave_row = macwispr.motion.at(h.row, now)
+    resize(mut h, now)
+    h.row = macwispr.motion.still(h.row.to)
+    let spring: macwispr.motion.Curve = .Spring { response: 0.34, damping: 0.78 }
+    macwispr.motion.go(mut h.mark, 1.0, spring, now)
+    macwispr.motion.go(mut h.text_in, 0.0, spring, now)
+}
+
 priv fn resize(mut h: Hud, now: f64) {
-    let has_text = !h.words.is_empty()
+    let has_text = !h.words.is_empty() && !h.leaving
     if has_text && !h.timer.is_empty() {
         h.old_timer = std.mem.take(mut h.timer)
         h.timer_out = macwispr.motion.still(1.0)
+        h.timer_x = macwispr.motion.at(h.row, now) - 30.0
         macwispr.motion.go(mut h.timer_out, 0.0, .Spring { response: 0.34, damping: 0.78 }, now)
     }
     let w = if !h.is_open { closed_w(h.notch_w) } else { if has_text { OPEN_W } else { h.notch_w + 120.0 } }
@@ -194,19 +296,22 @@ priv fn resize(mut h: Hud, now: f64) {
     if content_h(h) >= MAX_H { macwispr.motion.go(mut h.scroll, content_h(h) - MAX_H, .EaseOut { seconds: 0.28 }, now) }
 }
 
-/// The next microphone level (0 to 1) moves in from the right 24 times a second.
+/// The microphone level (0 to 1): a new bar 24 times a second, eased 30 times a second.
 pub fn hear(mut h: Hud, level: f64, now: f64) {
-    if now - h.sampled >= 1.0 / 24.0 {
-        h.sampled = now
-        for i in 1..BARS { h.goals[i - 1] = h.goals[i]; h.bars[i - 1] = h.bars[i] }
-        let loud = level * 9.0
-        h.goals[BARS - 1] = if loud <= 0.0 { 0.0 } else { unit(std.f64.exp(0.65 * std.f64.ln(loud))) }
-    }
-    if now - h.eased >= 1.0 / 31.0 {
-        h.eased = now
-        for i in 0..BARS { h.bars[i] += (h.goals[i] - h.bars[i]) * 0.45 }
-    }
+    if now - h.eased < 1.0 / 31.0 { return }
+    h.eased = now
+    if now - h.sampled >= 1.0 / 24.0 { h.sampled = now; sample(mut h, level) }
+    ease(mut h)
 }
+
+/// Speech is about 0.01 to 0.3; the curve lifts quiet speech.
+pub fn sample(mut h: Hud, level: f64) {
+    for i in 1..BARS { h.goals[i - 1] = h.goals[i]; h.bars[i - 1] = h.bars[i] }
+    let loud = level * 9.0
+    h.goals[BARS - 1] = if loud <= 0.0 { 0.0 } else { unit(std.f64.exp(0.65 * std.f64.ln(loud))) }
+}
+
+pub fn ease(mut h: Hud) { for i in 0..BARS { h.bars[i] += (h.goals[i] - h.bars[i]) * 0.45 } }
 
 /// Something still moves; otherwise the next frame looks like this one.
 pub fn moving(h: Hud, now: f64) -> bool {
@@ -229,10 +334,16 @@ pub fn draw(h: Hud, w: f64, now: f64) needs { macwispr.paint.Paint } {
     let mid = h.notch_h / 2.0
     let line = macwispr.motion.at(h.row, now)
     let start = (w - line) / 2.0
-    if h.phase == .Done {
-        macwispr.paint.Paint.symbol(std.bytes.of_str("checkmark"), start + 30.0, mid, 12.0, macwispr.paint.BOLD, macwispr.paint.PRIMARY, 1.0)
-    } else {
+    let mark = unit(macwispr.motion.at(h.mark, now))
+    if h.leaving { macwispr.paint.Paint.symbol(std.bytes.of_str("checkmark"), start + 30.0, mid, 12.0, macwispr.paint.BOLD, macwispr.paint.PRIMARY, mark) }
+    if !h.leaving {
         bars(h, 9, start + 12.0, mid - 7.0, 36.0, 14.0)
+    } else {
+        if mark < 1.0 {
+            macwispr.paint.Paint.push(0.0, 0.0, 1.0 - mark, 0.0)
+            bars(h, 9, (w - h.wave_row) / 2.0 + 12.0, mid - 7.0, 36.0, 14.0)
+            macwispr.paint.Paint.pop()
+        }
     }
     let left_over = unit(macwispr.motion.at(h.timer_out, now))
     if !h.timer.is_empty() || left_over > 0.0 {
@@ -240,7 +351,7 @@ pub fn draw(h: Hud, w: f64, now: f64) needs { macwispr.paint.Paint } {
         let text = std.bytes.of_str(if h.timer.is_empty() { h.old_timer } else { h.timer })
         let tw = pixel_up(macwispr.paint.Paint.text_width(text, 11.0, style))
         let th = macwispr.paint.Paint.text_height(11.0, style)
-        macwispr.paint.Paint.text(text, start + line - 30.0 - tw / 2.0, mid - th / 2.0, 11.0, style, macwispr.paint.SECONDARY, if h.timer.is_empty() { left_over } else { 1.0 })
+        macwispr.paint.Paint.text(text, start + (if h.timer.is_empty() { h.timer_x } else { line - 30.0 }) - tw / 2.0, mid - th / 2.0, 11.0, style, macwispr.paint.SECONDARY, if h.timer.is_empty() { left_over } else { 1.0 })
     }
     macwispr.paint.Paint.pop()
     if !h.words.is_empty() {
@@ -307,8 +418,15 @@ priv fn words(h: Hud, x: f64, y: f64, now: f64) needs { macwispr.paint.Paint } {
     let up = macwispr.motion.at(h.scroll, now)
     for w in h.words {
         let p = macwispr.motion.at(w.shown, now)
-        let alpha = unit(macwispr.motion.at(w.in_flow, now)) * (0.18 + 0.82 * p)
+        let there = unit(macwispr.motion.at(w.in_flow, now))
+        if w.sparks_at.is_some() {
+            if p > 0.0 { macwispr.paint.Paint.text(std.bytes.of_str(w.text), x + 14.0 + w.x, y + 12.0 + w.y - up, 14.0, WORD, macwispr.paint.PRIMARY, there * p) }
+            continue
+        }
+        let alpha = there * (0.18 + 0.82 * p)
+        if p < 1.0 { macwispr.paint.Paint.push(0.0, 0.0, 1.0, 0.5 * (1.0 - p)) }
         macwispr.paint.Paint.text(std.bytes.of_str(w.text), x + 14.0 + w.x, y + 12.0 + w.y - up + 4.0 * (1.0 - p), 14.0, WORD, macwispr.paint.PRIMARY, alpha)
+        if p < 1.0 { macwispr.paint.Paint.pop() }
     }
 }
 

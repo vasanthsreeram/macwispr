@@ -1,6 +1,7 @@
 /// Development tool, not part of the app: draws the app's windows to PNG files, so they
-/// can be compared with 1.4 (tools/compare.m).
-///   snapshot <times.txt> <out folder> <light|dark> <island|classic2>
+/// can be compared with 1.4 (tools/reference, tools/compare.m).
+///   snapshot hud <times.txt> <out folder> <light|dark> <island|classic|mini>[p]
+///   snapshot sparks <out folder> <light|dark>
 namespace macwispr.snapshot
 
 const DRAFTS: [str; 4] = [
@@ -9,42 +10,87 @@ const DRAFTS: [str; 4] = [
     "Could you move the meeting to Thursday afternoon, and tell everyone the new room is upstairs",
 ]
 
-priv fn event(mut h: macwispr.hud.Hud, n: u64, now: f64) needs { macwispr.paint.Paint } {
+priv fn four(n: u64) -> str {
+    let s = "0000$n"
+    s[s.len() - 4..s.len()].clone()
+}
+
+/// The script of tools/reference/main.swift.
+priv fn event(mut h: macwispr.hud.Hud, n: u64, now: f64) needs { macwispr.hud.Drawing } {
     match n {
-        0 => { h.timer = "0:07"; h.phase = .Listening }
-        1 => macwispr.hud.open(mut h, now)
-        2 | 3 | 4 | 5 => { macwispr.hud.say(mut h, DRAFTS[n - 2], now) }
-        6 => { h.phase = .Done; h.status = "17 words · 91 ms" }
-        _ => macwispr.hud.close(mut h, now)
+        0 => { h.timer = "0:07"; macwispr.hud.open(mut h, now) }
+        1 | 2 | 3 | 4 => if h.look != .Mini { macwispr.hud.say(mut h, DRAFTS[n - 1], now) }
+        5 => { h.phase = .Writing; h.timer = "" }
+        6 => macwispr.hud.finish(mut h, .Done, "17w · 91 ms", now)
+        _ => {}
+    }
+}
+
+priv fn hud(a: Vec<str>) needs { std.sys.Fs, macwispr.hud.Drawing } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let dark: u32 = if a[3] == "dark" { 1 } else { 0 }
+    let island = a[4].starts_with("island")
+    let look: macwispr.hud.Look = if island { .Island } else { if a[4].starts_with("mini") { .Mini } else { .Classic } }
+    let line_h = macwispr.paint.Paint.text_height(14.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED)
+    let h = macwispr.hud.new(look, 180.0, 32.0, line_h, .None)
+    let tall: f64 = 181.0
+    let closes: f64 = 1.0e9
+    for line in std.sys.Fs.read_text(a[1])?.lines() {
+        let p = line.split(" ")
+        if p.len() < 3 { continue }
+        let now = std.num.parse_f64(p[2])?
+        if p[0] == "metrics" {
+            h = macwispr.hud.new(look, std.num.parse_f64(p[1])?, now, line_h, if a[4].ends_with("p") { .Some(1) } else { .None })
+            tall = now + 149.0
+            continue
+        }
+        if p[0] == "level" { macwispr.hud.sample(mut h, std.num.parse_f64(p[1])?); continue }
+        if p[0] == "ease" { macwispr.hud.ease(mut h); continue }
+        let n = std.num.parse_u64(p[1])?
+        if p[0] == "event" { if n == 6 { closes = now + 1.1 }; event(mut h, n, now); continue }
+        if island && now >= closes { macwispr.hud.close(mut h, closes); closes = 1.0e9 }
+        // SwiftUI starts and ticks up to 48 ms late; the comparison takes the closest.
+        for late in 0..7u64 {
+            macwispr.paint.Paint.begin(0)
+            macwispr.paint.Paint.push(0.0, if island { 0.0 } else { 10.0 }, 1.0, 0.0)
+            macwispr.hud.draw(h, 420.0, now - late.to_f64() * 0.008)
+            macwispr.paint.Paint.pop()
+            macwispr.paint.Paint.end()
+            let _ = macwispr.paint.Paint.png(0, 420.0, tall, 2.0, if island { 1 } else { dark }, std.bytes.of_str("${a[2]}-${late * 8}/${four(n)}.png"))
+        }
+    }
+}
+
+/// The script of tools/reference/sparks.swift.
+priv fn sparks(out: str, dark: u32) needs { macwispr.hud.Drawing } {
+    let dice = macwispr.particles.Dice { state: 42 }
+    let words: [str; 4] = ["Could", "you", "move", "everyone,"]
+    let xs: [f64; 4] = [14.0, 60.0, 91.0, 136.0]
+    for k in 0..130u64 {
+        let t = k.to_f64() / 60.0
+        for i in 0..4u64 {
+            if k == 2 + i * 2 { macwispr.particles.Sparks.form(i, macwispr.particles.forming(words[i], mut dice), t, xs[i], 12.0, 0) }
+        }
+        if k == 20 { macwispr.particles.Sparks.move_to(2, 91.0, 34.0) }
+        if k == 60 {
+            let from: Vec<macwispr.particles.Piece> = []
+            for i in 0..4u64 { from.push(macwispr.particles.Piece { text: words[i].clone(), x: xs[i], y: 12.0, w: 40.0, h: 17.0 }) }
+            let to = macwispr.particles.Box { x: 300.0, y: 330.0, w: 260.0, h: 18.0 }
+            macwispr.particles.Sparks.fly(macwispr.particles.flying(from, to, mut dice), t, 0, 0.0, 0.0, 1.0, 1.0)
+        }
+        let _ = macwispr.particles.Sparks.png(t, -60.0, -60.0, 700.0, 500.0, 2.0, dark, std.bytes.of_str("$out/${four(k)}.png"))
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let a = std.os.args()
-    if a.len() < 4 { return 2 }
-    let times = std.sys.Fs.read_text(a[0])?
-    let dark: u32 = if a[2] == "dark" { 1 } else { 0 }
-    let island = a[3] == "island"
-    provide { macwispr.paint.Paint } {
-        let style = macwispr.paint.MEDIUM + macwispr.paint.ROUNDED
-        let h = macwispr.hud.new(if island { .Island } else { .Classic }, 180.0, 32.0, macwispr.paint.Paint.text_height(14.0, style))
-        for line in times.lines() {
-            let p = line.split(" ")
-            if p.len() < 3 { continue }
-            let n = std.num.parse_u64(p[1])?
-            let now = std.num.parse_f64(p[2])?
-            if p[0] == "event" { event(mut h, n, now); continue }
-            let name = "0000${n}"
-            // SwiftUI starts and ticks up to 48 ms late; the comparison takes the closest.
-            for late in 0..7u64 {
-                macwispr.paint.Paint.begin(0)
-                macwispr.paint.Paint.push(0.0, if island { 0.0 } else { 10.0 }, 1.0, 0.0)
-                macwispr.hud.draw(h, 420.0, now - late.to_f64() * 0.008)
-                macwispr.paint.Paint.pop()
-                macwispr.paint.Paint.end()
-                let _ = macwispr.paint.Paint.png(0, 420.0, 181.0, 2.0, if island { 1 } else { dark }, std.bytes.of_str("${a[1]}-${late * 8}/${name[name.len() - 4..name.len()]}.png"))
-            }
+    provide { macwispr.hud.Drawing } {
+        if a.len() == 5 && a[0] == "hud" { hud(a)?; return 0 }
+        if a.len() == 3 && a[0] == "sparks" {
+            // Nothing goes on the screen.
+            let _ = macwispr.particles.Sparks.png(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0, std.bytes.of_str("${a[1]}/first.png"))
+            sparks(a[1], if a[2] == "dark" { 1 } else { 0 })
+            return 0
         }
     }
-    0
+    2
 }

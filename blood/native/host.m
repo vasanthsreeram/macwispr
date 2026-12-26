@@ -14,7 +14,7 @@
 
 enum {
     EV_KEY_DOWN = 1, EV_KEY_UP = 2, EV_CANCEL = 3, EV_OPEN = 4, EV_QUIT = 5,
-    EV_READY = 6, EV_LOAD_FAILED = 7, EV_PARTIAL = 8, EV_FINAL = 9, EV_FAILED = 10, EV_MIC_FAILED = 11, EV_FRAME = 12,
+    EV_READY = 6, EV_LOAD_FAILED = 7, EV_PARTIAL = 8, EV_FINAL = 9, EV_FAILED = 10, EV_MIC_FAILED = 11, EV_FRAME = 12, EV_CARET = 13,
 };
 
 static const NSUInteger kRate = 16000;
@@ -52,6 +52,7 @@ static void post(uint32_t kind, NSString *text, double value) {
         if (kind == EV_FRAME && [g_events.lastObject[@"k"] unsignedIntValue] == EV_FRAME) return;
         [g_events addObject:@{@"k": @(kind), @"t": text ?: @"", @"v": @(value)}];
     }
+    if (kind != EV_FRAME && fake_mic()) fprintf(stderr, "event %u %.5f\n", kind, CACurrentMediaTime());
     // Wakes mw_wait, from any thread.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
                                     windowNumber:0 context:nil subtype:1 data1:0 data2:0] atStart:NO];
@@ -91,6 +92,9 @@ static OSStatus on_hotkey(EventHandlerCallRef next, EventRef event, void *ctx) {
 }
 
 extern void mw_update_start(NSMenu *menu);
+extern bool mw_find_caret(pid_t front, CGRect *out);
+extern void mw_caret_prepare(void);
+extern void mw_caret_undo(void);
 // The updater has put the new version in place.
 void mw_quit_soon(void) { post(EV_QUIT, @"", 0); }
 
@@ -101,6 +105,7 @@ void mw_start(void) {
     NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
     g_events = [NSMutableArray new];
     g_pcm = [NSMutableData new];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ mw_sparks_prepare(); });
     g_engine_q = dispatch_queue_create("macwispr.engine", DISPATCH_QUEUE_SERIAL);
     g_host = [MWHost new];
 
@@ -326,6 +331,11 @@ void mw_record_stop(void) {
 
 // Words so far, for the indicator. Skipped while the last request is running.
 void mw_partial(void) {
+    static double last;
+    if (getenv("MACWISPR_STILL")) { // tests: let everything come to rest between two drafts
+        if (CACurrentMediaTime() - last < 1.1) return;
+        last = CACurrentMediaTime();
+    }
     if (!g_audio || atomic_exchange(&g_partial_busy, true)) return;
     NSData *pcm;
     @synchronized(g_pcm) {
@@ -336,7 +346,10 @@ void mw_partial(void) {
     transcribe(pcm, EV_PARTIAL, atomic_load(&g_take));
 }
 
-double mw_level(void) { return atomic_load(&g_level); }
+double mw_level(void) {
+    if (fake_mic() && getenv("MACWISPR_STILL")) return 0; // a still waveform, so that only events change the picture
+    return atomic_load(&g_level);
+}
 
 // ---- Clipboard and permissions ------------------------------------------------
 
@@ -398,6 +411,18 @@ static CGKeyCode paste_key(void) {
     }
     if (source) CFRelease(source);
     return found;
+}
+
+// Looks for the cursor in the app in front and answers with a caret event: "x y w h", or nothing.
+void mw_caret(void) {
+    NSString *fake = NSProcessInfo.processInfo.environment[@"MACWISPR_FAKE_CARET"];
+    if (fake_mic()) { post(EV_CARET, fake, 0); return; }
+    pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGRect r;
+        bool ok = mw_find_caret(front, &r);
+        post(EV_CARET, ok ? [NSString stringWithFormat:@"%f %f %f %f", r.origin.x, r.origin.y, r.size.width, r.size.height] : @"", 0);
+    });
 }
 
 // Bit 0: MacWispr may press keys in other apps. Bit 1: a password field is active.
@@ -522,6 +547,29 @@ static CADisplayLink *g_link;
 - (void)frame:(CADisplayLink *)link { post(EV_FRAME, @"", 0); }
 @end
 
+NSPanel *mw_clear_panel(void) {
+    MWPanel *p = [[MWPanel alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                              backing:NSBackingStoreBuffered defer:NO];
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+    p.opaque = NO;
+    p.backgroundColor = NSColor.clearColor;
+    p.hidesOnDeactivate = NO;
+    p.releasedWhenClosed = NO;
+    p.ignoresMouseEvents = YES;
+    p.hasShadow = NO;
+    return p;
+}
+
+NSRect mw_hud_frame(void) { return g_panel.frame; }
+
+// The top left of the recording window in screen points, y down.
+void mw_hud_origin(double *x, double *y) {
+    *x = NSMinX(g_panel.frame);
+    *y = NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(g_panel.frame);
+}
+
+void mw_hud_alpha(double alpha) { if (g_panel.alphaValue != alpha) g_panel.alphaValue = alpha; }
+
 // The notch of the main screen, or a zero width and the height of its menu bar.
 void mw_notch(double *w, double *h) {
     NSScreen *s = NSScreen.mainScreen;
@@ -538,14 +586,7 @@ void mw_notch(double *w, double *h) {
 void mw_hud_show(double w, double h, uint32_t island, double radius) {
     NSScreen *screen = NSScreen.mainScreen;
     if (!g_panel) {
-        g_panel = [[MWPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                                               backing:NSBackingStoreBuffered defer:NO];
-        g_panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
-        g_panel.opaque = NO;
-        g_panel.backgroundColor = NSColor.clearColor;
-        g_panel.hidesOnDeactivate = NO;
-        g_panel.releasedWhenClosed = NO;
-        g_panel.ignoresMouseEvents = YES;
+        g_panel = (MWPanel *)mw_clear_panel();
         NSView *root = [NSView new];
         g_glass = [NSVisualEffectView new];
         g_glass.state = NSVisualEffectStateActive;

@@ -19,6 +19,9 @@ extern service Host {
     fn typing() -> u32 = "mw_typing"
     fn copy(text: [u8], flags: u32) = "mw_copy"
     fn paste() = "mw_paste"
+    fn caret() = "mw_caret"
+    fn caret_prepare() = "mw_caret_prepare"
+    fn caret_undo() = "mw_caret_undo"
     fn type_out(text: [u8]) = "mw_type"
     fn sound(name: [u8], volume: f64) = "mw_sound"
     fn write(path: [u8], data: [u8]) -> i32 = "mw_write"
@@ -28,6 +31,8 @@ extern service Host {
     fn notch(mut w: f64, mut h: f64) = "mw_notch"
     fn hud_show(w: f64, h: f64, island: u32, radius: f64) = "mw_hud_show"
     fn hud_hide() = "mw_hud_hide"
+    fn hud_origin(mut x: f64, mut y: f64) = "mw_hud_origin"
+    fn hud_alpha(alpha: f64) = "mw_hud_alpha"
     fn frames(on: u32) = "mw_frames"
     fn setting(name: [u8], mut out: [u8]) -> i64 = "mw_setting"
     fn clock() -> f64 = "mw_clock"
@@ -45,6 +50,13 @@ struct State {
     started: f64 = 0.0
     seconds: f64 = 0.0
     next_draft: f64 = 0.0
+    /// The finished text and how long it took, while the cursor is looked for.
+    landing: Option<(str, f64)> = .None
+    /// Where the cursor is, once known; `asked` until then.
+    caret: Option<macwispr.particles.Box> = .None
+    asked: bool = false
+    /// The card hides while its text pours out.
+    fade_from: Option<f64> = .None
     /// When the island shrinks back, and when the window goes away.
     close_at: Option<f64> = .None
     hide_at: Option<f64> = .None
@@ -75,25 +87,30 @@ priv fn look() -> Option<macwispr.hud.Look> needs { Host } {
     }
 }
 
-priv fn show_hud(mut s: State, now: f64) needs { Host, macwispr.paint.Paint } {
+priv fn show_hud(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     let .Some(style) = look() else { s.showing = false; return }
     let w: f64 = 0.0
     let h: f64 = 0.0
     Host.notch(mut w, mut h)
     let line = macwispr.paint.Paint.text_height(14.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED)
-    let hud = macwispr.hud.new(style, w, h, line)
+    let sparks = on("particleTextEnabled", true) && macwispr.particles.Sparks.available() == 1
+    // The clock as the seed: no two dictations look alike.
+    let hud = macwispr.hud.new(style, w, h, line, if sparks { .Some((now * 1000000.0).to_u64()) } else { .None })
+    if sparks { Host.caret_prepare() }
     hud.timer = "0:00"
     if style == .Island { macwispr.hud.open(mut hud, now) }
     s.hud = move hud
     s.showing = true
     s.close_at = .None
     s.hide_at = .None
+    s.fade_from = .None
+    Host.hud_alpha(1.0)
     draw(mut s, now)
     Host.frames(1)
 }
 
 /// One frame of the recording window.
-priv fn draw(mut s: State, now: f64) needs { Host, macwispr.paint.Paint } {
+priv fn draw(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     if s.hide_at is .Some(at) && now >= at {
         s.showing = false
         s.hide_at = .None
@@ -110,10 +127,16 @@ priv fn draw(mut s: State, now: f64) needs { Host, macwispr.paint.Paint } {
         if s.hud.words.is_empty() { s.hud.timer = clock(now - s.started) }
     }
     let island = s.hud.look == .Island
-    let (w, h) = if island { (macwispr.hud.OPEN_W + 40.0, s.hud.notch_h + 149.0) } else { macwispr.hud.card_size(s.hud, now) }
+    let (w, h) = window(s, now)
+    macwispr.hud.tick(mut s.hud, w, h, now)
     macwispr.paint.Paint.begin(0)
     macwispr.hud.draw(s.hud, w, now)
     macwispr.paint.Paint.end()
+    if s.fade_from is .Some(from) {
+        let x = std.f64.clamp((now - from - 0.22) / 0.18, 0.0, 1.0)
+        Host.hud_alpha(x * x * (3.0 - 2.0 * x))
+        if x >= 1.0 { s.fade_from = .None }
+    }
     Host.hud_show(w, h, if island { 1 } else { 0 }, if w == macwispr.hud.LIVE_W { 16.0 } else { h / 2.0 })
 }
 
@@ -186,7 +209,7 @@ priv fn insert(text: str) -> macwispr.dictation.Action needs { Host } {
     action
 }
 
-priv fn begin(mut s: State, now: f64) needs { Host, macwispr.paint.Paint } {
+priv fn begin(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     if s.phase == .Recording || s.phase == .Writing { return }
     if s.phase == .Broken || s.phase == .Loading {
         let broken = s.phase == .Broken
@@ -209,8 +232,7 @@ priv fn begin(mut s: State, now: f64) needs { Host, macwispr.paint.Paint } {
 priv fn done(mut s: State, phase: macwispr.hud.Phase, status: str, now: f64) needs { Host } {
     s.phase = .Ready
     Host.set_icon(0)
-    s.hud.phase = phase
-    s.hud.status = status.clone()
+    macwispr.hud.finish(mut s.hud, phase, status, now)
     if phase == .Failed {
         chime("feedbackSoundFailure", "Funk")
         s.close_at = .Some(now + 3.5)
@@ -226,33 +248,71 @@ priv fn stop(mut s: State, now: f64) needs { Host } {
     Host.record_stop()
     chime("feedbackSoundStop", "Pop")
     Host.set_icon(2)
+    s.caret = .None
+    s.asked = s.showing && s.hud.sparks
+    // Found while the model works, so the animation never delays the text.
+    if s.asked { Host.caret() }
     s.hud.phase = .Writing
     s.hud.timer = ""
 }
 
-priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { Host, macwispr.paint.Paint, std.sys.Fs } {
+priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { Host, macwispr.hud.Drawing, std.sys.Fs } {
     let text = macwispr.dictation.tidy(raw, true)
     if text.is_empty() { done(mut s, .Failed, "Didn’t catch that", now); return }
     let action = insert(text)
-    if s.showing && s.hud.look == .Island { macwispr.hud.say(mut s.hud, text, now) }
     let words = macwispr.history.words(text)
     if action is .NeedsAccess | .PasswordField {
         done(mut s, .Failed, "Copied. Press ⌘V", now)
     } else {
-        done(mut s, .Done, "${words}w · ${macwispr.dictation.took(ms)}", now)
+        s.landing = .Some((text.clone(), ms))
+        if action == .Copy { s.asked = false; s.caret = .None }
+        if !s.asked { land(mut s, now) }
     }
     save(s, text, words)
 }
 
+/// The text is typed, and it is known whether the cursor can be found: the words fly there.
+priv fn land(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
+    let .Some(it) = std.mem.replace(mut s.landing, .None) else { return }
+    if s.showing && s.hud.sparks && s.caret is .Some(to) {
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        Host.hud_origin(mut x, mut y)
+        let (w, h) = window(s, now)
+        let from = macwispr.hud.pieces(s.hud, it.0, (x, y), w, h, now)
+        let island = s.hud.look == .Island
+        let area = macwispr.particles.join(macwispr.particles.around(from), to)
+        macwispr.particles.Sparks.fly(macwispr.particles.flying(from, to, mut s.hud.dice), now, if island { 1 } else { 0 },
+            area.x - 60.0, area.y - 60.0, area.w + 120.0, area.h + 120.0)
+        // Let the melting text leave before "Done" shows in the same place.
+        if !island { s.fade_from = .Some(now); Host.hud_alpha(0.0) }
+    }
+    done(mut s, .Done, "${macwispr.history.words(it.0)}w · ${macwispr.dictation.took(it.1)}", now)
+}
+
+/// "x y w h" from the host, or nothing.
+priv fn caret(text: str) -> Option<macwispr.particles.Box> {
+    let n: Vec<f64> = []
+    for part in text.split(" ") { n.push(std.num.parse_f64(part) ?? 0.0) }
+    if n.len() < 4 || n[3] <= 0.0 { return .None }
+    .Some(macwispr.particles.Box { x: n[0], y: n[1], w: n[2], h: n[3] })
+}
+
+/// The size of the recording window.
+priv fn window(s: State, now: f64) -> (f64, f64) {
+    if s.hud.look == .Island { (macwispr.hud.OPEN_W + 40.0, s.hud.notch_h + 149.0) } else { macwispr.hud.card_size(s.hud, now) }
+}
+
 priv fn toggles() -> bool needs { Host } { (setting("dictationMode") ?? "Hold") == "Toggle" }
 
-priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, macwispr.paint.Paint, std.sys.Fs } {
+priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, macwispr.hud.Drawing, std.sys.Fs } {
     let now = Host.clock()
     match kind {
         1 => if s.phase == .Recording && toggles() { stop(mut s, now) } else { begin(mut s, now) }
         2 => if s.phase == .Recording && !toggles() { stop(mut s, now) }
         3 => if s.phase == .Recording {
             Host.record_cancel()
+            macwispr.particles.Sparks.stop_forming()
             s.phase = .Ready
             Host.set_icon(0)
             s.close_at = .Some(now)
@@ -265,6 +325,7 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, m
         9 => finish(mut s, text, value, now)
         10 => done(mut s, .Failed, "Couldn’t write that down", now)
         11 => done(mut s, .Failed, "No microphone", now)
+        13 => if s.asked { s.asked = false; s.caret = caret(text); land(mut s, now) }
         12 => {
             draw(mut s, now)
             if s.phase == .Recording && now >= s.next_draft && on("livePartialsEnabled", true) { s.next_draft = now + 0.4; Host.partial() }
@@ -277,8 +338,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let support = "$home/Library/Application Support"
     let model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? "$support/MacWispr/models/cohere-transcribe-2.0-nano-q8"
-    let s = State { hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0) }
-    provide { Host, macwispr.paint.Paint } {
+    let s = State { hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0, .None) }
+    provide { Host, macwispr.hud.Drawing } {
         Host.start()
         let own = if Host.released() == 1 { "$support/MacWispr" } else { "$support/MacWispr Blood" }
         let folder = std.sys.Env.var("MACWISPR_DATA_DIR") ?? own
@@ -299,6 +360,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                 on_event(mut s, kind, value, text)
             }
         }
+        Host.caret_undo()
     }
     0
 }

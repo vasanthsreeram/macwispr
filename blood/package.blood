@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["mw_*"]
         macos: Link {
-            c_sources: ["native/host.m", "native/paint.m", "native/update.m", "native/ed25519/fe.c", "native/ed25519/ge.c", "native/ed25519/sc.c", "native/ed25519/sha512.c", "native/ed25519/verify.c"]
+            c_sources: ["native/host.m", "native/paint.m", "native/sparks.m", "native/caret.m", "native/update.m", "native/ed25519/fe.c", "native/ed25519/ge.c", "native/ed25519/sc.c", "native/ed25519/sha512.c", "native/ed25519/verify.c"]
             include_dirs: ["native", "native/engine", "native/ed25519"]
             c_flags: ["-fobjc-arc", "-std=c23"]
             libs: ["cohere"]
