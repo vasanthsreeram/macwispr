@@ -17,6 +17,31 @@
     <language>en</language>
 
     <item>
+      <title>MacWispr 1.4.0</title>
+      <link>https://github.com/vasanthsreeram/macwispr/releases/tag/v1.4.0</link>
+      <sparkle:version>1.4.0</sparkle:version>
+      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <pubDate>Sat, 26 Dec 2026 14:23:05 -0000</pubDate>
+      <description><![CDATA[
+        <h2>MacWispr 1.4.0</h2>
+<ul>
+  <li><strong>Cohere Nano, a new speech model</strong>: more accurate and faster than Parakeet Redux in our test on clear, read English. Needs macOS 15. If you use Redux, you keep it and can switch from Home.</li>
+  <li><strong>Light on memory</strong>: Cohere Nano runs on our own engine, with no Python.</li>
+  <li><strong>Island</strong>: a recording window that grows out of the notch. Choose it in Settings, under Appearance.</li>
+  <li><strong>Words that fly to your cursor</strong>. You can turn this off in Settings, under Appearance.</li>
+  <li><strong>Fixed</strong>: new Redux installs, missing last words, lost first words after a break, and unclear error messages.</li>
+</ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/vasanthsreeram/macwispr/releases/download/v1.4.0/MacWispr-1.4.0-macos-arm64.zip"
+        length="59390766"
+        type="application/octet-stream"
+        sparkle:edSignature="QU5xRUk8PxTt1BC6AIF1NXGysVRkwZHN1SIZQ/g7nR1a5ucGfaDz/nbV3VL6AqXZCdEw5zicDqqRS/VlgQN4Aw=="
+      />
+    </item>
+
+    <item>
       <title>MacWispr 1.3.0</title>
       <link>https://github.com/vasanthsreeram/macwispr/releases/tag/v1.3.0</link>
       <sparkle:version>1.3.0</sparkle:version>
