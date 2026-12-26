@@ -1,0 +1,390 @@
+/// MacWispr: hold Shift-Option-Space, speak, let go. The words are pasted.
+namespace macwispr
+
+/// macOS services from `native/host.m`.
+extern service Host {
+    fn start() -> i32 = "mw_start"
+    fn next_event(mut kind: u32, mut value: f64, mut out: [u8]) -> i64 = "mw_next_event"
+    fn shortcut_ok() -> u32 = "mw_shortcut_ok"
+    fn set_icon(state: u32) = "mw_set_icon"
+    fn set_dock(visible: u32) = "mw_set_dock"
+    fn load(dir: [u8]) = "mw_load"
+    fn record_start() = "mw_record_start"
+    fn record_stop() = "mw_record_stop"
+    fn record_cancel() = "mw_record_cancel"
+    fn partial() = "mw_partial"
+    fn level() -> f64 = "mw_level"
+    fn copy(text: [u8]) = "mw_copy"
+    fn paste(text: [u8]) -> u32 = "mw_paste"
+    fn permissions() -> u32 = "mw_permissions"
+    fn ask_microphone() = "mw_ask_microphone"
+    fn ask_accessibility() = "mw_ask_accessibility"
+    fn hud_origin(w: f64, h: f64, mut x: f64, mut y: f64) = "mw_hud_origin"
+    fn unix_time() -> f64 = "mw_unix_time"
+    fn utc_offset() -> f64 = "mw_utc_offset"
+}
+
+@derive(Copy, Eq) pub enum Win { Main, Hud }
+@derive(Copy, Eq) pub enum Phase { Loading, Ready, Recording, Writing, Broken }
+@derive(Copy, Eq) pub enum Notice { None, Silence, NoMic, Copied, Password, Failed }
+@derive(Copy, Eq) pub enum Msg { Wake, Tick, Refresh, CloseWindow, AskMic, AskPaste, Retry, Copy(u64), Dismiss }
+
+const BARS: u64 = 24
+const HUD_W: f32 = 380.0
+const HUD_H: f32 = 64.0
+
+pub struct State {
+    phase: Phase = .Loading
+    notice: Notice = .None
+    window_open: bool = true
+    fd: i32 = -1
+    mic_ok: bool = false
+    paste_ok: bool = false
+    shortcut_ok: bool = true
+    started: f64 = 0.0
+    now: f64 = 0.0
+    utc_offset: f64 = 0.0
+    ticks: u64 = 0
+    levels: [f32; 24] = [0.0; 24]
+    draft: str = ""
+    last_ms: f64 = 0.0
+    entries: Vec<macwispr.history.Entry> = []
+    model_dir: str = ""
+    history_path: str = ""
+}
+
+priv fn notice_text(n: Notice) -> (str, str) {
+    match n {
+        .None => ("", "")
+        .Silence => ("Didn’t catch that", "No speech was heard. Hold the shortcut a little longer.")
+        .NoMic => ("No sound from the microphone", "Allow MacWispr to use the microphone, then try again.")
+        .Copied => ("Copied. Press ⌘V to paste", "Turn on Accessibility and MacWispr pastes for you.")
+        .Password => ("Copied. Press ⌘V to paste", "A password field is active, so macOS blocks pasting.")
+        .Failed => ("Couldn’t write that down", "The speech model had a problem. Please say it again.")
+    }
+}
+
+priv fn clock(seconds: f64) -> str {
+    let t = if seconds > 0.0 { seconds.to_u64() } else { 0 }
+    let s = t % 60
+    if s < 10 { "${t / 60}:0${s}" } else { "${t / 60}:${s}" }
+}
+
+/// The end of `text` that fits in `max` bytes, cut at a word.
+priv fn tail(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let from = text.floor_char_boundary(text.len() - max)
+    let rest = text[from..text.len()]
+    let cut = rest.find(" ") ?? 0
+    "…${rest[cut..rest.len()].trim()}"
+}
+
+// ---- Windows ------------------------------------------------------------------
+
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, hud: ui.app.Point) {
+    sh.window_with(.Main, "MacWispr", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 440.0, h: 620.0 }
+            min: .Some(ui.app.Size { w: 380.0, h: 420.0 })
+            close: .Hide
+            visible: s.window_open
+        }
+    })
+    sh.on_close(.CloseWindow)
+    let active = s.phase == .Recording || s.phase == .Writing
+    sh.window_with(.Hud, "Recording", ui.app.WindowSpec {
+        kind: .OverlayHud {
+            size: ui.app.Size { w: HUD_W, h: HUD_H }
+            origin: .Some(hud)
+            ignores_mouse: true
+            visible: active
+        }
+    })
+    if s.fd >= 0 { sh.fd(s.fd, .Wake) }
+    if s.phase == .Recording { sh.every("tick", std.time.millis(50), .Tick) }
+    if s.window_open && !active { sh.every("refresh", std.time.millis(2000), .Refresh) }
+}
+
+priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
+    match w {
+        .Main => draw_main(s, mut v)
+        .Hud => draw_hud(s, mut v)
+    }
+}
+
+priv fn draw_hud(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let pill = v.style(ui.Style { bg: .Some(t.surface), corners: .Capsule, border_w: 1.0, border: .Some(t.border), clip_children: true })
+    let text = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let muted = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    v.row("pill", ui.Box { h: .Fill, gap: 14.0, align: .Center, style: pill, pad: ui.Insets.all(18.0) }) { mut v =>
+        if s.phase == .Writing {
+            v.text("writing", "Writing…", text)
+        } else {
+            v.row("bars", ui.Box { w: .Fixed(118.0), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
+                let bar = v.style(ui.Style { bg: .Some(t.accent), corners: .Capsule })
+                for i in 0..BARS {
+                    v.rect("b${i}", ui.Box { w: .Fixed(3.0), h: .Fixed(3.0 + s.levels[i] * 25.0), style: bar })
+                }
+            }
+            if s.draft.is_empty() {
+                v.text("hint", "Listening", text)
+            } else {
+                v.text("draft", tail(s.draft, 26), text)
+            }
+            v.space()
+            v.text("time", clock(s.now - s.started), muted)
+        }
+    }
+}
+
+priv fn draw_main(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    // The window has no title bar of its own: leave room for its buttons.
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets { top: 44.0, ..ui.Insets.all(24.0) } })
+    let muted = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let label = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let card = v.style(ui.Style { bg: .Some(t.surface), radius: 12.0, corners: .Squircle, border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
+        draw_status(s, mut v, card, label, muted)
+        draw_setup(s, mut v, card, label, muted)
+        v.row("recent", ui.Box { align: .Center }) { mut v =>
+            v.text("title", "Recent", label)
+            v.space()
+            v.text("hint", if s.entries.is_empty() { "" } else { "Click to copy" }, muted)
+        }
+        if s.entries.is_empty() {
+            v.col("empty", ui.Box { gap: 4.0, style: card }) { mut v =>
+                v.text("a", "Nothing here yet", label)
+                v.text("b", "Your dictations appear here. They stay on this Mac.", muted)
+            }
+        } else {
+            draw_entries(s, mut v, card, muted)
+        }
+    }
+}
+
+priv fn draw_status(s: State, mut v: ui.View<Msg>, card: ui.StyleId, label: ui.StyleId, muted: ui.StyleId) {
+    let t = ui.Theme.dark()
+    let big = v.style(ui.Style { font: ui.Font.sized(40.0, ui.FACE_SEMIBOLD) })
+    let week = macwispr.history.week(s.entries, s.now, s.utc_offset)
+    let status = match s.phase {
+        .Loading => "Loading the speech model…"
+        .Ready => "Ready"
+        .Recording => "Listening"
+        .Writing => "Writing…"
+        .Broken => "Speech model couldn’t start"
+    }
+    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if s.phase == .Ready { ui.Color.from_rgb(0x7ccd8e, 1.0) } else { t.accent }) })
+    v.col("status", ui.Box { gap: 10.0, style: card }) { mut v =>
+        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+            v.text("state", status, label)
+            v.space()
+            if s.last_ms > 0.0 { v.text("speed", "${s.last_ms.to_u64()} ms", muted) }
+        }
+        v.col("saved", ui.Box { gap: 0.0 }) { mut v =>
+            v.text("value", macwispr.history.duration(macwispr.history.saved(week)), big)
+            v.text("what", "saved this week · ${week.words} words", muted)
+        }
+        v.row("how", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.text("hold", "Hold", muted)
+            ui.kit.kbd(mut v, "keys", "⇧ ⌥ Space", .Dark)
+            v.text("speak", "in any app, speak, let go.", muted)
+        }
+    }
+}
+
+/// Only what still needs the user: a problem, or a missing permission.
+priv fn draw_setup(s: State, mut v: ui.View<Msg>, card: ui.StyleId, label: ui.StyleId, muted: ui.StyleId) {
+    if s.phase == .Broken {
+        step(mut v, "broken", "Speech model couldn’t start", "Open MacWispr 1.4 and choose Cohere Nano to download it, then try again.", "Try Again", .Retry, card, label, muted)
+        return
+    }
+    if !s.shortcut_ok {
+        v.col("shortcut", ui.Box { gap: 4.0, style: card }) { mut v =>
+            v.text("a", "The shortcut is taken", label)
+            v.text("b", "Another app uses ⇧⌥Space. Quit it, then reopen MacWispr.", muted)
+        }
+    }
+    if !s.mic_ok { step(mut v, "mic", "Microphone", "MacWispr needs it to hear you.", "Allow", .AskMic, card, label, muted) }
+    if !s.paste_ok { step(mut v, "paste", "Accessibility", "Lets MacWispr paste your words. Without it, press ⌘V.", "Turn On", .AskPaste, card, label, muted) }
+    if s.notice != .None && !(s.notice == .NoMic && !s.mic_ok) {
+        let (title, detail) = notice_text(s.notice)
+        step(mut v, "notice", title, detail, "OK", .Dismiss, card, label, muted)
+    }
+}
+
+priv fn step(mut v: ui.View<Msg>, key: str, title: str, detail: str, action: str, msg: Msg, card: ui.StyleId, label: ui.StyleId, muted: ui.StyleId) {
+    v.row(key, ui.Box { gap: 12.0, align: .Center, style: card }) { mut v =>
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("title", title, label)
+            v.text("detail", detail, muted)
+        }
+        ui.kit.button(mut v, "do", action, ui.kit.ButtonStyle { radius: 8.0 }, .Dark, msg)
+    }
+}
+
+priv fn draw_entries(s: State, mut v: ui.View<Msg>, card: ui.StyleId, muted: ui.StyleId) {
+    let t = ui.Theme.dark()
+    let row = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.border), radius: 10.0, corners: .Squircle, pad: ui.Insets.all(12.0) })
+    let body = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        let n = s.entries.len()
+        let shown = if n < macwispr.history.SHOWN { n } else { macwispr.history.SHOWN }
+        for i in 0..shown {
+            let ix = n - 1 - i
+            v.col_ix(ix, ui.Box { gap: 4.0, style: row }) { mut v =>
+                v.on_click(.Copy(ix))
+                v.text("text", s.entries[ix].text, body)
+                v.text("when", macwispr.history.ago(s.entries[ix].at, s.now), muted)
+            }
+        }
+    }
+}
+
+// ---- Behaviour ------------------------------------------------------------------
+
+priv fn refresh(mut s: State) needs { Host } {
+    s.now = Host.unix_time()
+    s.utc_offset = Host.utc_offset()
+    let bits = Host.permissions()
+    s.mic_ok = bits % 2 == 1
+    s.paste_ok = bits >= 2
+    s.shortcut_ok = Host.shortcut_ok() == 1
+}
+
+priv fn save(mut s: State, move e: macwispr.history.Entry) needs { std.sys.Fs } {
+    let line = std.bytes.Bytes.new()
+    line.push_str(std.json.encode(e))
+    line.push_byte(10)
+    s.entries.push(move e)
+    // The words are already pasted; a full disk must not interrupt the user.
+    try { append(s.history_path, line.view_of())? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    let wrote = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+priv fn start_recording(mut s: State) needs { Host } {
+    if s.phase != .Ready { return }
+    s.phase = .Recording
+    s.notice = .None
+    s.draft = ""
+    s.ticks = 0
+    s.levels = [0.0; 24]
+    s.now = Host.unix_time()
+    s.started = s.now
+    Host.set_icon(1)
+    Host.record_start()
+}
+
+priv fn finish(mut s: State, text: str, ms: f64) needs { Host, std.sys.Fs } {
+    s.phase = .Ready
+    s.draft = ""
+    Host.set_icon(0)
+    if text.is_empty() { s.notice = .Silence; return }
+    s.last_ms = ms
+    s.notice = match Host.paste(std.bytes.of_str(text)) { 0 => .None, 2 => .Password, _ => .Copied }
+    save(mut s, macwispr.history.Entry { at: s.started, seconds: s.now - s.started, text: text.clone() })
+}
+
+priv fn on_event(mut s: State, kind: u32, value: f64, text: str, mut cmds: ui.Cmds<Msg>) needs { Host, std.sys.Fs } {
+    match kind {
+        1 => start_recording(mut s)
+        2 => if s.phase == .Recording {
+            s.now = Host.unix_time()
+            s.phase = .Writing
+            Host.set_icon(2)
+            Host.record_stop()
+        }
+        3 => if s.phase == .Recording {
+            s.phase = .Ready
+            Host.record_cancel()
+            Host.set_icon(0)
+        }
+        4 => { s.window_open = true; Host.set_dock(1); refresh(mut s) }
+        5 => cmds.quit()
+        6 => if s.phase == .Loading { s.phase = .Ready; Host.set_icon(0) }
+        7 => s.phase = .Broken
+        8 => if s.phase == .Recording { s.draft = text.clone() }
+        9 => finish(mut s, text, value)
+        10 => { s.phase = .Ready; s.notice = .Failed; Host.set_icon(0) }
+        11 => { s.phase = .Ready; s.notice = .NoMic; s.window_open = true; Host.set_icon(0); Host.set_dock(1) }
+        _ => {}
+    }
+}
+
+priv fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Host, std.sys.Fs } {
+    match msg {
+        .Wake => {
+            let buffer = Vec.filled<u8>(262144, 0)
+            loop {
+                let kind: u32 = 0
+                let value: f64 = 0.0
+                let n = Host.next_event(mut kind, mut value, mut buffer)
+                if n < 0 { break }
+                let text = std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? ""
+                on_event(mut s, kind, value, text, mut cmds)
+            }
+        }
+        .Tick => {
+            s.now = Host.unix_time()
+            s.ticks += 1
+            for i in 1..BARS { s.levels[i - 1] = s.levels[i] }
+            let level = (Host.level() * 9.0).to_f32()
+            s.levels[BARS - 1] = if level > 1.0 { 1.0 } else { level }
+            // Every 0.4 s, once there is half a second to read.
+            if s.ticks >= 10 && s.ticks % 8 == 0 { Host.partial() }
+        }
+        .Refresh => refresh(mut s)
+        .CloseWindow => { s.window_open = false; Host.set_dock(0) }
+        .AskMic => Host.ask_microphone()
+        .AskPaste => Host.ask_accessibility()
+        .Retry => { s.phase = .Loading; Host.load(std.bytes.of_str(s.model_dir)) }
+        .Copy(i) => if i < s.entries.len() { Host.copy(std.bytes.of_str(s.entries[i].text)) }
+        .Dismiss => s.notice = .None
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let support = "$home/Library/Application Support"
+    let s = State {
+        model_dir: std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? "$support/MacWispr/models/cohere-transcribe-2.0-nano-q8"
+        history_path: "$support/MacWispr Blood/history.jsonl"
+    }
+    try { std.sys.Fs.make_dir_all("$support/MacWispr Blood")? } catch { std.sys.IoError { .. } => {} }
+    s.entries = macwispr.history.parse(std.sys.Fs.read_text(s.history_path) ?? "")
+    provide { ui.WindowHost, Host } {
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        let first = true
+        while r.next(
+            mut s,
+            { s, mut sh =>
+                let x: f64 = 0.0
+                let y: f64 = 0.0
+                Host.hud_origin(HUD_W.to_f64(), HUD_H.to_f64(), mut x, mut y)
+                shell(s, mut sh, ui.app.Point { x: x.to_f32(), y: y.to_f32() })
+            },
+            draw,
+            { mut s, move msg, mut cmds => update(mut s, msg, mut cmds) },
+        ) {
+            if first {
+                first = false
+                s.fd = Host.start()
+                Host.set_icon(0)
+                refresh(mut s)
+                Host.load(std.bytes.of_str(s.model_dir))
+                r.wake_now()
+            }
+        }
+    }
+    0
+}

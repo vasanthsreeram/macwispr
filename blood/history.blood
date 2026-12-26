@@ -1,0 +1,110 @@
+/// Saved dictations and the numbers shown above them.
+namespace macwispr.history
+
+/// Typing speed that "time saved" is measured against.
+pub const TYPING_WPM: f64 = 40.0
+const DAY: f64 = 86400.0
+/// Older entries stay in the file; the window shows the newest ones.
+pub const SHOWN: u64 = 50
+
+/// One finished dictation. `at` is Unix seconds, `seconds` the length of the recording.
+@derive(std.Json, Eq, Show)
+pub struct Entry { pub at: f64, pub seconds: f64, pub text: str }
+
+pub struct Stats { pub words: u64 = 0, pub seconds: f64 = 0.0, pub count: u64 = 0 }
+
+/// Words separated by white space.
+pub fn words(text: str) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    for b in std.bytes.of_str(text) {
+        let space = b == 32 || b == 9 || b == 10 || b == 13
+        if !space && !inside { n += 1 }
+        inside = !space
+    }
+    n
+}
+
+/// Totals for the seven local days that end today.
+pub fn week(entries: [Entry], now: f64, utc_offset: f64) -> Stats {
+    let today = ((now + utc_offset) / DAY).floor()
+    let from = (today - 6.0) * DAY - utc_offset
+    let s = Stats {}
+    for e in entries {
+        if e.at >= from {
+            s.words += words(e.text)
+            s.seconds += e.seconds
+            s.count += 1
+        }
+    }
+    s
+}
+
+/// Seconds saved compared with typing the same words; never negative.
+pub fn saved(s: Stats) -> f64 {
+    let typing = s.words.to_f64() / TYPING_WPM * 60.0
+    if typing > s.seconds { typing - s.seconds } else { 0.0 }
+}
+
+/// "2h 5m", "14m", "38s".
+pub fn duration(seconds: f64) -> str {
+    let t = seconds.to_u64()
+    if t >= 3600 { return "${t / 3600}h ${t % 3600 / 60}m" }
+    if t >= 60 { return "${t / 60}m" }
+    "${t}s"
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 d ago".
+pub fn ago(at: f64, now: f64) -> str {
+    let t = if now > at { (now - at).to_u64() } else { 0 }
+    if t < 60 { return "just now" }
+    if t < 3600 { return "${t / 60} min ago" }
+    if t < 86400 { return "${t / 3600} h ago" }
+    "${t / 86400} d ago"
+}
+
+/// One JSON object per line. A damaged line is skipped, so one bad write never hides the rest.
+pub fn parse(file: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for line in file.lines() {
+        if line.trim().is_empty() { continue }
+        if (try std.json.decode<Entry>(line)) is .Ok(e) { out.push(move e) }
+    }
+    out
+}
+
+test "words ignore repeated spaces and line breaks" {
+    assert words("") == 0
+    assert words("  one two\n three ") == 3
+}
+
+test "the week is seven local days" {
+    let entries: Vec<Entry> = [
+        Entry { at: 0.0, seconds: 1.0, text: "too old" },
+        Entry { at: DAY * 4.0 + 1.0, seconds: 2.0, text: "first day counts" },
+        Entry { at: DAY * 10.0 + 5.0, seconds: 3.0, text: "today" },
+    ]
+    let s = week(entries, DAY * 10.0 + 60.0, 0.0)
+    assert s.count == 2
+    assert s.words == 4
+}
+
+test "time saved is never negative" {
+    assert saved(Stats { words: 40, seconds: 20.0, count: 1 }) == 40.0
+    assert saved(Stats { words: 1, seconds: 60.0, count: 1 }) == 0.0
+}
+
+test "durations and ages read naturally" {
+    assert duration(38.0) == "38s"
+    assert duration(860.0) == "14m"
+    assert duration(7500.0) == "2h 5m"
+    assert ago(100.0, 110.0) == "just now"
+    assert ago(0.0, 7200.0) == "2 h ago"
+}
+
+test "a damaged line does not hide the others" {
+    let good = std.json.encode(Entry { at: 1.0, seconds: 2.0, text: "say \"hi\"" })
+    let all = parse("$good\n{broken\n\n$good\n")
+    assert all.len() == 2
+    assert all[0].text == "say \"hi\""
+}
