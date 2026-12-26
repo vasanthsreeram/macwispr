@@ -1,0 +1,134 @@
+/// The rules of a dictation, without macOS: what the text becomes and how it reaches the other app.
+/// Same behaviour as MacWispr 1.4 (AppState.swift, MacWisprCore/InsertionDecision.swift).
+namespace macwispr.dictation
+
+/// `insertionMode` in the settings.
+@derive(Copy, Eq, Show) pub enum Mode { Paste, Type, Copy }
+
+@derive(Copy, Eq, Show) pub enum Action {
+    /// Put the text on the clipboard and press Command-V.
+    Paste
+    Type
+    /// What the user chose: only the clipboard.
+    Copy
+    /// Copied, because MacWispr may not press keys in other apps.
+    NeedsAccess
+    /// Copied, because a password field blocks key presses.
+    PasswordField
+}
+
+/// How the text is put on the clipboard.
+@derive(Copy, Eq, Show) pub struct Clip {
+    /// Clipboard managers skip it.
+    pub transient: bool = false
+    /// It may be a password.
+    pub concealed: bool = false
+    /// The user's own clipboard comes back once the paste has landed.
+    pub restore: bool = false
+}
+
+pub fn mode(saved: str) -> Mode {
+    match saved {
+        "Copy to Clipboard" => .Copy
+        "Type into Active App" => .Type
+        _ => .Paste
+    }
+}
+
+pub fn decide(mode: Mode, may_type: bool, password_field: bool) -> Action {
+    if mode == .Copy { return .Copy }
+    if !may_type { return .NeedsAccess }
+    if password_field { return .PasswordField }
+    if mode == .Type { .Type } else { .Paste }
+}
+
+/// `.None`: the clipboard is left alone.
+pub fn clip(action: Action, password_field: bool, restore: bool) -> Option<Clip> {
+    match action {
+        .Type => .None
+        .Paste => .Some(Clip { transient: restore, concealed: password_field, restore: restore })
+        _ => .Some(Clip { concealed: password_field })
+    }
+}
+
+/// Trims, joins repeated spaces and starts with a capital letter.
+pub fn tidy(text: str, capitalize: bool) -> str {
+    let s = text.trim().clone()
+    while s.contains("  ") { s = s.replace("  ", " ") }
+    if !capitalize || s.is_empty() { return s }
+    let first = std.text.decode_char(s, 0).len
+    "${s[0..first].upper()}${s[first..s.len()]}"
+}
+
+/// "91 ms", "2.4 s", "12 s".
+pub fn took(ms: f64) -> str {
+    let t = if ms > 0.0 { ms } else { 0.0 }
+    if t < 1000.0 { return "${(t + 0.5).to_u64()} ms" }
+    if t < 10000.0 {
+        let tenths = (t / 100.0 + 0.5).to_u64()
+        return "${tenths / 10}.${tenths % 10} s"
+    }
+    "${(t / 1000.0 + 0.5).to_u64()} s"
+}
+
+/// A shortcut as 1.4 saves it: `{"keyCode":49,"option":true,...}`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Chord { pub command: bool, pub control: bool, pub keyCode: u64, pub option: bool, pub shift: bool }
+
+/// Carbon's modifier bits.
+pub fn modifiers(c: Chord) -> u32 {
+    let m: u32 = 0
+    if c.command { m += 256 }
+    if c.shift { m += 512 }
+    if c.option { m += 2048 }
+    if c.control { m += 4096 }
+    m
+}
+
+test "each mode with permission and no password field" {
+    assert decide(.Copy, true, false) == .Copy
+    assert decide(.Paste, true, false) == .Paste
+    assert decide(.Type, true, false) == .Type
+}
+
+test "copy only succeeds even without permission or in a password field" {
+    assert decide(.Copy, false, false) == .Copy
+    assert decide(.Copy, true, true) == .Copy
+}
+
+test "blocked typing falls back to the clipboard" {
+    assert decide(.Type, false, false) == .NeedsAccess
+    assert decide(.Type, true, true) == .PasswordField
+    assert decide(.Paste, true, true) == .PasswordField
+}
+
+test "a paste borrows the clipboard, unless the setting is off" {
+    assert clip(.Paste, false, true) == .Some(Clip { transient: true, restore: true })
+    assert clip(.Paste, false, false) == .Some(Clip {})
+    assert clip(.Paste, true, false) == .Some(Clip { concealed: true })
+}
+
+test "the restore setting only concerns pasting" {
+    assert clip(.Type, false, true) is .None
+    assert clip(.Copy, false, true) == .Some(Clip {})
+    assert clip(.PasswordField, true, true) == .Some(Clip { concealed: true })
+}
+
+test "text is tidied but no word is dropped" {
+    assert tidy("  um  hello   there ", true) == "Um hello there"
+    assert tidy("élan", true) == "Élan"
+    assert tidy("ok", false) == "ok"
+    assert tidy("   ", true) == ""
+}
+
+test "times read like 1.4" {
+    assert took(90.6) == "91 ms"
+    assert took(2440.0) == "2.4 s"
+    assert took(12400.0) == "12 s"
+}
+
+test "1.4's saved shortcut is understood" {
+    let c = std.json.decode<Chord>("{\"keyCode\":49,\"option\":true,\"command\":false,\"shift\":false,\"control\":false}")?
+    assert c.keyCode == 49
+    assert modifiers(c) == 2048
+}
