@@ -73,8 +73,9 @@ jobs:
 
       - name: Prepare Xcode + Metal
         run: |
-          xcode-select -s /Applications/Xcode.app/Contents/Developer
-          xcodebuild -runFirstLaunch
+          # Needs a macOS 26+ SDK for Metal 4 (see ci.yml).
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          sudo xcodebuild -runFirstLaunch
           xcodebuild -downloadComponent MetalToolchain
           ./scripts/preflight-xcode.sh
 

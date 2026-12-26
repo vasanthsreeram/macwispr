@@ -24,12 +24,10 @@ jobs:
 
       - name: Prepare Xcode + Metal
         run: |
-          # GitHub macos runners often need sudo for xcode-select (else exit 1 immediately).
-          if [ -d /Applications/Xcode.app/Contents/Developer ]; then
-            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-          elif [ -d /Applications/Xcode_16.app/Contents/Developer ]; then
-            sudo xcode-select -s /Applications/Xcode_16.app/Contents/Developer
-          fi
+          # Needs a macOS 26+ SDK: Vendor/CohereASR links Metal 4 (MTL4*) classes.
+          # The runner's default Xcode (16.4) has only the macOS 15 SDK.
+          # xcode-select needs sudo on GitHub's runners.
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
           sudo xcodebuild -runFirstLaunch || xcodebuild -runFirstLaunch || true
           xcodebuild -downloadComponent MetalToolchain || true
           ./scripts/preflight-xcode.sh
