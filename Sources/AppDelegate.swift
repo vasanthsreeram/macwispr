@@ -86,6 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let dir = UISnapshot.outputDirectory {
             Task { @MainActor in
                 guard let state = self.appState ?? AppState.shared else { exit(3) }
+                if CommandLine.arguments.contains(HUDDemo.flag) {
+                    HUDDemo.run(state: state)
+                    return
+                }
                 UISnapshot.run(to: dir, state: state)
             }
             return

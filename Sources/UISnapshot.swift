@@ -79,3 +79,62 @@ enum UISnapshot {
         window.close()
     }
 }
+
+/// `MacWispr --render-ui <dir> --hud-demo` plays the recording window with scripted text over a
+/// plain backdrop, then quits. For looking at the blood text without dictating.
+@MainActor
+enum HUDDemo {
+    static let flag = "--hud-demo"
+
+    static func run(state: AppState) {
+        NSApp.setActivationPolicy(.accessory)
+        guard let screen = NSScreen.main else { exit(1) }
+        let size = CGSize(width: 760, height: 460)
+        let visible = screen.visibleFrame
+        let backdrop = NSPanel(
+            contentRect: NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height,
+                                width: size.width, height: size.height),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+        )
+        let dark = ProcessInfo.processInfo.environment["MACWISPR_RENDER_DARK"] == "1"
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        backdrop.backgroundColor = .windowBackgroundColor
+        backdrop.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 60, y: 60, width: 640, height: 28))
+        field.font = .systemFont(ofSize: 14)
+        backdrop.contentView?.addSubview(field)
+        backdrop.level = .floating
+        backdrop.orderFrontRegardless()
+        let origin = ScreenSpace.fromAppKit(backdrop.frame).origin
+        print("region \(Int(origin.x)),\(Int(origin.y)),\(Int(size.width)),\(Int(size.height))")
+        fflush(stdout)
+
+        let drafts = [
+            "Could you move", "Could you move the meeting to Thursday",
+            "Could you move the meeting to Thursday afternoon, and tell everyone",
+            "Could you move the meeting to Thursday afternoon, and tell everyone the new room is upstairs",
+        ]
+        Task { @MainActor in
+            let pause = { (seconds: Double) in try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+            await pause(1.0)
+            state.recordingWindowStyle = .classic
+            state.listeningHUDEnabled = true
+            state.bloodTextEnabled = true
+            state.dictationPhase = .listening
+            for draft in drafts {
+                state.currentTranscription = draft
+                ListeningHUDController.shared.sync(with: state)
+                await pause(0.45)
+            }
+            await pause(0.7)
+            field.stringValue = drafts[3]
+            ListeningHUDController.shared.pourText(
+                drafts[3], into: ScreenSpace.fromAppKit(backdrop.convertToScreen(field.frame)).insetBy(dx: 6, dy: 4))
+            state.dictationPhase = .success
+            state.phaseDetail = "17 words · 91 ms"
+            ListeningHUDController.shared.sync(with: state)
+            await pause(1.6)
+            exit(0)
+        }
+    }
+}

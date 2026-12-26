@@ -174,6 +174,8 @@ final class AppState {
     var liquidGlassStyle: LiquidGlassStyle = .clear
     /// Live draft while mic is open (only applies when recording window is Classic).
     var livePartialsEnabled = true
+    /// Words drip into the recording window and pour into the text field.
+    var bloodTextEnabled = UserDefaults.standard.object(forKey: AppState.bloodTextKey) as? Bool ?? true
     /// First-run setup checklist until the user dismisses it.
     var showOnboarding = false
     /// Connected microphones (refreshed when Settings opens).
@@ -273,6 +275,7 @@ final class AppState {
     private static let listeningHUDKey = "listeningHUDEnabled"
     private static let recordingWindowStyleKey = "recordingWindowStyle"
     private static let liquidGlassStyleKey = "liquidGlassStyle"
+    private static let bloodTextKey = "bloodTextEnabled"
     private static let livePartialsEnabledKey = "livePartialsEnabled"
     private static let onboardingCompletedKey = "hasCompletedOnboarding"
     private static let inputDeviceUIDKey = "inputDeviceUID"
@@ -1267,6 +1270,11 @@ final class AppState {
         ListeningHUDController.shared.sync(with: self)
     }
 
+    func setBloodTextEnabled(_ enabled: Bool) {
+        bloodTextEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.bloodTextKey)
+    }
+
     func setLivePartialsEnabled(_ enabled: Bool) {
         livePartialsEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.livePartialsEnabledKey)
@@ -1726,6 +1734,9 @@ final class AppState {
         recordingSession += 1
         let finishSession = recordingSession
         let releasedAt = Date()
+        // Found while the model works, so the pour effect never delays the text.
+        let target = bloodTextEnabled && recordingWindowStyle != .none
+            ? Task.detached(priority: .userInitiated) { CaretLocator.locate() } : nil
         // A new dictation may start while this one finalizes; leave its HUD,
         // phase and live draft alone.
         let superseded = { self.recordingSession != finishSession }
@@ -1895,6 +1906,10 @@ final class AppState {
                 telemetryOutcome = .ok
                 if !superseded() {
                     let words = UsageStats.wordCount(in: processed)
+                    if insertionMode != .clipboard, let destination = await target?.value, !superseded() {
+                        ListeningHUDController.shared.pourText(processed, into: destination)
+                    }
+                    guard !superseded() else { break }
                     setPhase(.success, detail: Self.formatSuccessDetail(words: words, sttLatency: sttLatency))
                     if soundFeedbackEnabled { FeedbackSounds.playSuccess() }
                     schedulePhaseResetToIdle(after: 2.8)

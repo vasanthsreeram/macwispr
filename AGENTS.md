@@ -65,6 +65,7 @@ Removing the routes rolls a site back to its last Pages deployment. Do not deplo
 | `ASRModelSize.swift` | On-device model catalog (Qwen + Parakeet) + RAM default |
 | `HotkeyManager.swift` | CGEvent tap + Carbon hotkey + NSEvent backup |
 | `TranscriptionEngine.swift` | Local **Qwen3ASR** (MLX) + **ParakeetASR** (Core ML) actor |
+| `BloodTextOverlay.swift` / `CaretLocator.swift` | Blood text: words drip into the HUD, then pour into the text field (Metal, runs only while moving; reads caret position, never field contents). Preview: `MacWispr --render-ui <dir> --hud-demo` |
 | `ListeningHUDController.swift` | Optional banner under menu bar (Listening / Done + STT latency) |
 | `FeedbackSounds.swift` | Configurable system-sound chimes + volume |
 | `Telemetry.swift` | Opt-in PostHog batch client (whitelisted events only) |

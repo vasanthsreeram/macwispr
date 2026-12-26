@@ -105,6 +105,8 @@ final class ListeningHUDController {
             applyPanelSize(hasLive: true, animated: false)
         }
 
+        box.usesBlood = state.bloodTextEnabled && BloodTextOverlay.shared.isAvailable
+
         // Waveform polls this ~24 Hz; not @Published (avoids full banner re-renders).
         box.audioLevelProvider = { [weak state] in
             state?.audioRecorder.currentAudioLevel() ?? 0
@@ -127,12 +129,44 @@ final class ListeningHUDController {
         }
         // else: already sized for first live word above
 
+        if state.dictationPhase != .success { panel?.alphaValue = 1 }
         panel?.orderFrontRegardless()
     }
 
     func hide() {
+        BloodTextOverlay.shared.stopDrips()
         panel?.orderOut(nil)
+        panel?.alphaValue = 1
         box.liveContentHeight = 0
+    }
+
+    /// The words on the card melt and stream to where the text was typed.
+    /// Call right after the insert, before the card changes to "Done".
+    func pourText(_ text: String, into destination: CGRect) {
+        guard box.usesBlood, let panel, panel.isVisible else { return }
+        let card = ScreenSpace.fromAppKit(panel.frame)
+        var words = box.shownWords.compactMap { word -> (text: String, frame: CGRect)? in
+            guard let local = box.wordFrames[word.id] else { return nil }
+            let frame = local.offsetBy(dx: card.minX, dy: card.minY)
+            // Long dictations scroll; only what is on the card can pour out of it.
+            return card.contains(CGPoint(x: frame.midX, y: frame.midY)) ? (word.text, frame) : nil
+        }
+        if box.model.liveTranscript == nil || words.isEmpty {
+            // Mini window or a very short dictation: pour the text out of the card.
+            let line = String(text.prefix(40))
+            words = [(line, CGRect(x: card.minX + 14, y: card.midY - 9, width: card.width - 28, height: 18))]
+        }
+        BloodTextOverlay.shared.fly(words: words, to: destination)
+        // Let the melting text leave before "Done" shows in the same place.
+        panel.alphaValue = 0
+        Task { @MainActor [weak panel] in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard let panel, panel.alphaValue == 0 else { return }
+            await NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                panel.animator().alphaValue = 1
+            }
+        }
     }
 
     private func ensurePanel() {
@@ -157,6 +191,7 @@ final class ListeningHUDController {
         p.isReleasedWhenClosed = false
         p.ignoresMouseEvents = true
         panel = p
+        box.cardFrame = { [weak p] in p.map { ScreenSpace.fromAppKit($0.frame) } }
         observeContentHeightIfNeeded()
     }
 
@@ -241,6 +276,27 @@ final class ListeningBannerBox: ObservableObject {
     @Published var liveContentHeight: CGFloat = 0
     /// Polled by the listening waveform only — deliberately not @Published.
     var audioLevelProvider: (() -> Float)?
+    /// Words arrive as blood drops instead of fading in.
+    var usesBlood = false
+    /// Words on the card and where they are (card points, y down). Read when the
+    /// text pours out, so not @Published.
+    var shownWords: [(id: Int, text: String)] = []
+    var wordFrames: [Int: CGRect] = [:]
+    /// The card in screen points, y down.
+    var cardFrame: (() -> CGRect?)?
+
+    func wordMoved(_ id: Int, to frame: CGRect) {
+        wordFrames[id] = frame
+        guard usesBlood, let card = cardFrame?() else { return }
+        BloodTextOverlay.shared.move(id: id, to: CGPoint(x: card.minX + frame.minX, y: card.minY + frame.minY))
+    }
+
+    func dripWord(_ id: Int, _ text: String) {
+        guard let card = cardFrame?(), let frame = wordFrames[id] else { return }
+        let onScreen = frame.offsetBy(dx: card.minX, dy: card.minY)
+        guard card.contains(CGPoint(x: onScreen.midX, y: onScreen.midY)) else { return }
+        BloodTextOverlay.shared.drip(id: id, word: text, frame: onScreen, card: card)
+    }
 }
 
 /// Reports laid-out transcript size so the panel can grow with content.
@@ -321,6 +377,8 @@ struct ListeningBannerView: View {
             morphTask?.cancel()
             measuredContentHeight = 0
             box.liveContentHeight = 0
+            box.shownWords = []
+            box.wordFrames = [:]
         }
     }
 
@@ -333,7 +391,7 @@ struct ListeningBannerView: View {
         return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 // Flow layout: words wrap left→right, top→bottom.
-                TranscriptFlowView(words: words, fadingIDs: fadingIDs)
+                TranscriptFlowView(words: words, fadingIDs: fadingIDs, box: box)
                     .frame(width: cardWidth - 28, alignment: .topLeading)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -484,11 +542,27 @@ struct ListeningBannerView: View {
                 }
             }
 
+            // Words still arriving when this update came in: their reveal was in the
+            // cancelled task, so finish it here or they would stay faded.
+            let kept = Set(rebuilt.map(\.id))
+            let unfinished = fadingIDs.intersection(kept)
+            let dropped = Set(words.map(\.id)).subtracting(kept)
+            BloodTextOverlay.shared.cancel(ids: dropped)
+            for id in dropped { box.wordFrames[id] = nil }
+            fadingIDs.formIntersection(kept)
             fadingIDs.formUnion(brandNewIDs)
+            box.shownWords = rebuilt.map { ($0.id, $0.text) }
             withAnimation(.easeInOut(duration: 0.16)) {
                 words = rebuilt
             }
             scrollToken &+= 1
+            if box.usesBlood {
+                await drip(rebuilt.filter { unfinished.contains($0.id) || brandNewIDs.contains($0.id) })
+                return
+            }
+            if !unfinished.isEmpty {
+                withAnimation(.easeOut(duration: 0.30)) { fadingIDs.subtract(unfinished) }
+            }
 
             // CJK produces many more tokens — speed up so long Chinese tails stay snappy.
             let cjkHeavy = brandNewIDs.count > 12
@@ -509,6 +583,25 @@ struct ListeningBannerView: View {
                 }
                 i = end
                 try? await Task.sleep(nanoseconds: stepNs)
+            }
+        }
+    }
+
+    /// Pour new words in, left to right, and show each one as its drops settle.
+    private func drip(_ arriving: [TranscriptWord]) async {
+        // One layout pass, so the words have a place to land.
+        try? await Task.sleep(nanoseconds: 24_000_000)
+        // The whole update lands within about a third of a second, however long it is.
+        let step = min(0.035, 0.32 / Double(max(1, arriving.count)))
+        for (index, word) in arriving.enumerated() {
+            let delay = Double(index) * step
+            // Not tied to the morph task: a newer draft must not strand a word unseen.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard fadingIDs.contains(word.id) else { return }
+                box.dripWord(word.id, word.text)
+                try? await Task.sleep(nanoseconds: UInt64(BloodTextOverlay.dripDuration * 1_000_000_000))
+                withAnimation(.easeOut(duration: 0.12)) { _ = fadingIDs.remove(word.id) }
             }
         }
     }
@@ -652,6 +745,7 @@ private final class LevelHistory {
 private struct TranscriptFlowView: View {
     let words: [TranscriptWord]
     let fadingIDs: Set<Int>
+    let box: ListeningBannerBox
 
     /// Tight gap between hanzi; wider between Latin words.
     private var horizontalSpacing: CGFloat {
@@ -666,9 +760,12 @@ private struct TranscriptFlowView: View {
                 Text(word.text)
                     .font(.system(size: 14, weight: .medium, design: .rounded))
                     .foregroundStyle(Color.primary)
-                    .opacity(isFading ? 0.18 : 1.0)
-                    .offset(y: isFading ? 4 : 0)
-                    .blur(radius: isFading ? 0.5 : 0)
+                    .opacity(isFading ? (box.usesBlood ? 0 : 0.18) : 1.0)
+                    .offset(y: isFading && !box.usesBlood ? 4 : 0)
+                    .blur(radius: isFading && !box.usesBlood ? 0.5 : 0)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                        box.wordMoved(word.id, to: frame)
+                    }
                     .animation(.easeOut(duration: 0.30), value: isFading)
             }
         }

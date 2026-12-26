@@ -676,6 +676,27 @@ struct SettingsView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                     }
+
+                    if appState.recordingWindowStyle != .none {
+                        Divider().padding(.leading, 16)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Blood text")
+                                Text("Words drip in as you speak, then pour into the text field")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { appState.bloodTextEnabled },
+                                set: { appState.setBloodTextEnabled($0) }
+                            ))
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
                 }
                 .card(padding: 0)
             }
