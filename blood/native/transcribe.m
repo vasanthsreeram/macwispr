@@ -1,11 +1,13 @@
 // Speech engine queue, overlapping-window long-recording chunking, TranscriptStitch,
-// streaming WAV reader, dictation priority scheduling, and mw_transcribe() for Meetings.
+// 1.4.0 MeetingSegmenter pause-cut segmentation, streaming WAV reader, dictation priority
+// scheduling, and shared mw_transcribe() C API for Meetings.
 #import <Accelerate/Accelerate.h>
 #import <Foundation/Foundation.h>
 #include "audio.h"
 #include "cohere_asr.h"
 #include "transcribe.h"
 #include <fcntl.h>
+#include <float.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -19,11 +21,11 @@ static const int64_t kIdleSeconds = 180;
 static const float kSpeechPeakMin = 0.0005f;
 static const size_t kMinSpeechSamples = MW_SAMPLE_RATE / 4; // 0.25 s
 
-// Forward hooks implemented in host.m
+// Forward hook implemented in host.m
 extern void mw_host_rehearse_if_fake(void);
 
 // =============================================================================
-// 1. Pure Logic: AudioChunkPlanner & TranscriptStitch (exact 1.4.0 ports)
+// 1. Pure Logic: AudioChunkPlanner, MeetingSegmenter & TranscriptStitch (1.4.0)
 // =============================================================================
 
 size_t mw_plan_windows(size_t sample_count,
@@ -52,6 +54,147 @@ size_t mw_plan_windows(size_t sample_count,
         start += step;
     }
     return count;
+}
+
+size_t mw_meeting_frame_levels(const float *samples, size_t sample_count, float *out_db) {
+    if (!samples || !out_db) return 0;
+    const size_t n = sample_count / MW_MEETING_FRAME_SAMPLES;
+    for (size_t f = 0; f < n; f++) {
+        float rms = 0.0f;
+        vDSP_rmsqv(samples + f * MW_MEETING_FRAME_SAMPLES, 1, &rms, (vDSP_Length)MW_MEETING_FRAME_SAMPLES);
+        if (rms < 1e-6f) rms = 1e-6f;
+        out_db[f] = 20.0f * log10f(rms);
+    }
+    return n;
+}
+
+static int cmp_float_asc(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+
+// 10th percentile of non-digital-silence (> -110 dBFS) frames (exact port of MeetingSegmenter.noiseFloor).
+static float meeting_noise_floor(const float *levels, size_t n) {
+    if (!levels || n == 0) return -120.0f;
+    float *live = malloc(n * sizeof(float));
+    if (!live) return -120.0f;
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (levels[i] > -110.0f) live[m++] = levels[i];
+    }
+    if (m == 0) {
+        free(live);
+        return -120.0f;
+    }
+    qsort(live, m, sizeof(float), cmp_float_asc);
+    size_t idx = m / 10;
+    if (idx >= m) idx = m - 1;
+    float floor_db = live[idx];
+    free(live);
+    return floor_db;
+}
+
+typedef struct {
+    size_t start;
+    size_t end;
+    size_t speech;
+} MWFrameRun;
+
+// Exact port of Sources/MacWisprCore/MeetingSegmenter.swift (`regions` + `split`).
+size_t mw_meeting_regions(const float *levels,
+                          size_t level_count,
+                          size_t total_samples,
+                          MWChunkWindow *out,
+                          size_t cap) {
+    if (!levels || level_count == 0 || total_samples == 0) return 0;
+
+    // 1.4.0 MeetingSegmenter.Config defaults
+    const float margin_db = 9.0f;
+    const float abs_floor_db = -50.0f;
+    const float ceiling_db = -35.0f;
+    const double frame_sec = (double)MW_MEETING_FRAME_SAMPLES / (double)MW_SAMPLE_RATE; // 0.03 s
+    const size_t merge_gap = (size_t)llround(0.6 / frame_sec); // 20 frames
+    const size_t min_speech = (size_t)llround(0.3 / frame_sec); // 10 frames
+    const size_t pad = MW_MEETING_PAD_SAMPLES;                 // 8000 (0.5 s)
+    const size_t max_len = MW_MEETING_MAX_REGION_SAMPLES;      // 384000 (24 s)
+    const size_t search = MW_MEETING_CUT_SEARCH_SAMPLES;       // 128000 (8 s)
+
+    float nf = meeting_noise_floor(levels, level_count);
+    float thr = nf + margin_db;
+    if (thr < abs_floor_db) thr = abs_floor_db;
+    if (thr > ceiling_db) thr = ceiling_db;
+
+    MWFrameRun *runs = NULL;
+    size_t n_runs = 0, cap_runs = 0;
+    size_t f = 0;
+    while (f < level_count) {
+        if (!(levels[f] > thr)) { f++; continue; }
+        size_t end = f;
+        while (end < level_count && levels[end] > thr) end++;
+        size_t cnt = end - f;
+        if (n_runs > 0 && f - runs[n_runs - 1].end <= merge_gap) {
+            runs[n_runs - 1].end = end;
+            runs[n_runs - 1].speech += cnt;
+        } else {
+            if (n_runs == cap_runs) {
+                size_t next = cap_runs ? cap_runs * 2 : 64;
+                MWFrameRun *grown = realloc(runs, next * sizeof(MWFrameRun));
+                if (!grown) { free(runs); return 0; }
+                runs = grown;
+                cap_runs = next;
+            }
+            runs[n_runs++] = (MWFrameRun){.start = f, .end = end, .speech = cnt};
+        }
+        f = end;
+    }
+
+    size_t emitted = 0;
+    size_t last_end = 0;
+    for (size_t ri = 0; ri < n_runs; ri++) {
+        if (runs[ri].speech < min_speech) continue;
+        size_t raw_start = runs[ri].start * MW_MEETING_FRAME_SAMPLES;
+        size_t start = raw_start > pad ? (raw_start - pad) : 0;
+        size_t end = runs[ri].end * MW_MEETING_FRAME_SAMPLES + pad;
+        if (end > total_samples) end = total_samples;
+        if (emitted > 0 && start < last_end) start = last_end;
+        if (start >= end) continue;
+
+        // Split long regions at the quietest frame in the last `search` samples before `max_len`.
+        size_t cur = start;
+        while (end - cur > max_len) {
+            size_t hard_end = cur + max_len;
+            size_t half = cur + max_len / 2;
+            size_t search_from = hard_end > search ? (hard_end - search) : 0;
+            size_t lo = (half > search_from ? half : search_from) / MW_MEETING_FRAME_SAMPLES;
+            size_t hi = hard_end / MW_MEETING_FRAME_SAMPLES;
+            size_t cut_frame = hi;
+            float quietest = FLT_MAX;
+            if (lo < hi) {
+                size_t lim = hi < level_count ? hi : level_count;
+                for (size_t fr = lo; fr < lim; fr++) {
+                    if (levels[fr] < quietest) {
+                        quietest = levels[fr];
+                        cut_frame = fr;
+                    }
+                }
+            }
+            size_t cut = cut_frame * MW_MEETING_FRAME_SAMPLES;
+            if (cut > hard_end) cut = hard_end;
+            if (cut <= cur) cut = cur + 1;
+            if (out && emitted < cap) out[emitted] = (MWChunkWindow){.start = cur, .end = cut};
+            emitted++;
+            last_end = cut;
+            cur = cut;
+        }
+        if (cur < end) {
+            if (out && emitted < cap) out[emitted] = (MWChunkWindow){.start = cur, .end = end};
+            emitted++;
+            last_end = end;
+        }
+    }
+
+    free(runs);
+    return emitted;
 }
 
 static NSString *stitch_match_key(NSString *word) {
@@ -272,21 +415,26 @@ static inline float wav_decode_sample(const uint8_t *p, uint16_t bits, bool is_f
 }
 
 // Reads source frames [src_start .. src_start + src_count) as mono float32 into `mono_dst`.
-static size_t wav_read_mono_frames(const MWWavStream *w, uint64_t src_start, size_t src_count, float *mono_dst) {
+// Sets `*io_err = true` if pread fails or OOM occurs.
+static size_t wav_read_mono_frames(const MWWavStream *w, uint64_t src_start, size_t src_count,
+                                   float *mono_dst, bool *io_err) {
     if (src_start >= w->total_src_frames || src_count == 0) return 0;
     if (src_start + src_count > w->total_src_frames) src_count = (size_t)(w->total_src_frames - src_start);
     const size_t width = w->bits / 8;
     const size_t frame_bytes = width * w->channels;
     const size_t stripe_frames = 8192;
     uint8_t *raw = malloc(stripe_frames * frame_bytes);
-    if (!raw) return 0;
+    if (!raw) { if (io_err) *io_err = true; return 0; }
 
     size_t done = 0;
     while (done < src_count) {
         size_t chunk = src_count - done;
         if (chunk > stripe_frames) chunk = stripe_frames;
         off_t off = (off_t)(w->data_off + (src_start + done) * frame_bytes);
-        if (!pread_exact(w->fd, raw, chunk * frame_bytes, off)) break;
+        if (!pread_exact(w->fd, raw, chunk * frame_bytes, off)) {
+            if (io_err) *io_err = true;
+            break;
+        }
 
         if (!w->is_float && w->bits == 16 && w->channels == 1) {
             vDSP_vflt16((const int16_t *)raw, 1, mono_dst + done, 1, (vDSP_Length)chunk);
@@ -312,11 +460,12 @@ static size_t wav_read_mono_frames(const MWWavStream *w, uint64_t src_start, siz
 }
 
 // Reads 16 kHz mono samples [start_16k .. start_16k + count_16k) into `dst`.
-static size_t wav_stream_read_16k(const MWWavStream *w, size_t start_16k, size_t count_16k, float *dst) {
+static size_t wav_stream_read_16k(const MWWavStream *w, size_t start_16k, size_t count_16k,
+                                  float *dst, bool *io_err) {
     if (!w || w->fd < 0 || start_16k >= w->total_16k_samples || count_16k == 0) return 0;
     if (start_16k + count_16k > w->total_16k_samples) count_16k = w->total_16k_samples - start_16k;
     if (w->sample_rate == MW_SAMPLE_RATE) {
-        return wav_read_mono_frames(w, (uint64_t)start_16k, count_16k, dst);
+        return wav_read_mono_frames(w, (uint64_t)start_16k, count_16k, dst, io_err);
     }
 
     double step = (double)w->sample_rate / (double)MW_SAMPLE_RATE;
@@ -327,9 +476,9 @@ static size_t wav_stream_read_16k(const MWWavStream *w, size_t start_16k, size_t
 
     size_t src_n = (size_t)(src_to - src_from);
     float *mono = malloc(src_n * sizeof(float));
-    if (!mono) return 0;
-    size_t got = wav_read_mono_frames(w, src_from, src_n, mono);
-    if (got == 0) { free(mono); return 0; }
+    if (!mono) { if (io_err) *io_err = true; return 0; }
+    size_t got = wav_read_mono_frames(w, src_from, src_n, mono, io_err);
+    if (got == 0 || (io_err && *io_err)) { free(mono); return 0; }
 
     for (size_t i = 0; i < count_16k; i++) {
         double from = (double)(start_16k + i) * step - (double)src_from;
@@ -352,6 +501,62 @@ static size_t wav_stream_read_16k(const MWWavStream *w, size_t start_16k, size_t
     }
     free(mono);
     return count_16k;
+}
+
+// Streams 30 ms frame loudness levels for pause-cut segmentation using bounded RAM (~480 KB/hr
+// for the output levels array + ~480 KB scratch buffer; never materializes a whole WAV).
+static int32_t compute_meeting_regions(const float *samples,
+                                       const MWWavStream *wav,
+                                       size_t total_samples,
+                                       const volatile int *cancel_flag,
+                                       MWChunkWindow **out_wins,
+                                       size_t *out_count) {
+    *out_wins = NULL;
+    *out_count = 0;
+    size_t n_frames = total_samples / MW_MEETING_FRAME_SAMPLES;
+    if (n_frames == 0) return 0;
+
+    float *levels = malloc(n_frames * sizeof(float));
+    if (!levels) return 4;
+
+    if (samples) {
+        mw_meeting_frame_levels(samples, total_samples, levels);
+    } else {
+        // Stream in 7.5 s (250 * 480 = 120,000 samples = 480 KB) blocks so RAM stays tiny.
+        const size_t block_frames = 250;
+        const size_t block_samples = block_frames * MW_MEETING_FRAME_SAMPLES;
+        float *buf = malloc(block_samples * sizeof(float));
+        if (!buf) { free(levels); return 4; }
+        size_t pos = 0, f_at = 0;
+        while (f_at < n_frames) {
+            if (cancel_flag && *cancel_flag) { free(buf); free(levels); return 5; }
+            size_t rem_frames = n_frames - f_at;
+            size_t take_frames = rem_frames < block_frames ? rem_frames : block_frames;
+            size_t want = take_frames * MW_MEETING_FRAME_SAMPLES;
+            bool io_err = false;
+            size_t got = wav_stream_read_16k(wav, pos, want, buf, &io_err);
+            if (io_err || got < MW_MEETING_FRAME_SAMPLES) {
+                free(buf);
+                free(levels);
+                return 2;
+            }
+            size_t got_frames = mw_meeting_frame_levels(buf, got, levels + f_at);
+            f_at += got_frames;
+            pos += got_frames * MW_MEETING_FRAME_SAMPLES;
+        }
+        free(buf);
+    }
+
+    size_t n_reg = mw_meeting_regions(levels, n_frames, total_samples, NULL, 0);
+    if (n_reg > 0) {
+        MWChunkWindow *wins = calloc(n_reg, sizeof(MWChunkWindow));
+        if (!wins) { free(levels); return 4; }
+        mw_meeting_regions(levels, n_frames, total_samples, wins, n_reg);
+        *out_wins = wins;
+        *out_count = n_reg;
+    }
+    free(levels);
+    return 0;
 }
 
 // =============================================================================
@@ -395,7 +600,7 @@ static bool bg_should_yield(void) {
     return atomic_load_explicit(&g_dictation_pending, memory_order_acquire) > 0 || mw_audio_is_capturing();
 }
 
-// Waits until no dictation is recording or queued. Polls cancel_flag every 50 ms so cancel never hangs.
+// Waits until no dictation is recording/tailing/queued. Polls cancel_flag every 50 ms.
 static bool bg_wait_for_dictation(const volatile int *cancel_flag) {
     while (bg_should_yield()) {
         if (atomic_load(&g_shutting_down) || (cancel_flag && *cancel_flag)) return false;
@@ -488,7 +693,7 @@ void mw_load(const uint8_t *dir, uint64_t n) {
 void mw_transcribe_on_record_start(uint64_t take) {
     mw_transcribe_init();
     atomic_store(&g_live_dictation_take, take);
-    g_bg_preempt = 1; // pause/preempt any running background meeting transcription immediately
+    g_bg_preempt = 1; // preempt any running background meeting part immediately
     prio_dictation_begin();
     dispatch_async(g_engine_q, ^{
         if (open_model_on_engine_q()) cohere_asr_warm(g_model);
@@ -565,8 +770,7 @@ void mw_transcribe_partial_buf(float *pcm, size_t count, uint64_t take) {
     });
 }
 
-// Transcribes a completed dictation MWSampleRing in overlapping 30 s / 2 s windows,
-// stitching results with TranscriptStitch so recordings > 30 s are never cut and RAM stays bounded.
+// Dictation final path: keeps overlapping 30 s / 2 s windows and one stitched text.
 void mw_transcribe_final_ring(MWSampleRing *ring, uint64_t take) {
     if (!ring) return;
     mw_transcribe_init();
@@ -638,7 +842,7 @@ void mw_transcribe_final_ring(MWSampleRing *ring, uint64_t take) {
 }
 
 // =============================================================================
-// 4. Shared C API for Meetings: mw_transcribe() + mw_free_text()
+// 4. Shared C API for Meetings & Long Audio: mw_transcribe() + mw_free_text()
 // =============================================================================
 
 void mw_free_text(char *text) {
@@ -650,11 +854,12 @@ int32_t mw_transcribe(const float *samples,
                       const char *wav_path,
                       const char *language,
                       const volatile int *cancel_flag,
+                      mw_transcribe_part_fn on_part,
                       mw_transcribe_progress_fn progress,
-                      void *progress_ctx,
+                      void *callback_ctx,
                       char **out_text) {
-    if (!out_text) return 1;
-    *out_text = NULL;
+    if (out_text) *out_text = NULL;
+    if (!on_part && !out_text) return 1;
     if (!samples && (!wav_path || !*wav_path)) return 1;
     if (cancel_flag && *cancel_flag) return 5;
     mw_transcribe_init();
@@ -679,29 +884,68 @@ int32_t mw_transcribe(const float *samples,
     if (total < kMinSpeechSamples) {
         wav_stream_close(&wav);
         pthread_mutex_unlock(&g_bg_serial_mu);
-        if (progress) progress(1.0, progress_ctx);
-        *out_text = strdup("");
-        return *out_text ? 0 : 4;
+        if (progress) progress(1.0, callback_ctx);
+        if (out_text) {
+            *out_text = strdup("");
+            if (!*out_text) return 4;
+        }
+        return 0;
     }
 
-    size_t n_win = mw_plan_windows(total, MW_CHUNK_WINDOW_SAMPLES, MW_CHUNK_OVERLAP_SAMPLES, NULL, 0);
-    MWChunkWindow *wins = n_win ? calloc(n_win, sizeof(MWChunkWindow)) : NULL;
-    size_t buf_cap = total < MW_CHUNK_WINDOW_SAMPLES ? total : MW_CHUNK_WINDOW_SAMPLES;
-    float *chunk = (!samples && buf_cap) ? malloc(buf_cap * sizeof(float)) : NULL;
-    if (!wins || (!samples && !chunk)) {
-        free(chunk);
+    // Plan parts:
+    // - on_part != NULL (Meetings): pause-cut non-overlapping regions <= 24 s (exact 1.4.0 MeetingSegmenter).
+    // - on_part == NULL (Joined): overlapping 30 s / 2 s windows stitched via TranscriptStitch.
+    const bool pause_cut = (on_part != NULL);
+    MWChunkWindow *wins = NULL;
+    size_t n_win = 0;
+    if (pause_cut) {
+        int32_t s_rc = compute_meeting_regions(samples, samples ? NULL : &wav, total, cancel_flag, &wins, &n_win);
+        if (s_rc != 0) {
+            wav_stream_close(&wav);
+            pthread_mutex_unlock(&g_bg_serial_mu);
+            return s_rc;
+        }
+        if (n_win == 0) {
+            wav_stream_close(&wav);
+            pthread_mutex_unlock(&g_bg_serial_mu);
+            if (progress) progress(1.0, callback_ctx);
+            if (out_text) {
+                *out_text = strdup("");
+                if (!*out_text) return 4;
+            }
+            return 0;
+        }
+    } else {
+        n_win = mw_plan_windows(total, MW_CHUNK_WINDOW_SAMPLES, MW_CHUNK_OVERLAP_SAMPLES, NULL, 0);
+        wins = n_win ? calloc(n_win, sizeof(MWChunkWindow)) : NULL;
+        if (!wins) {
+            wav_stream_close(&wav);
+            pthread_mutex_unlock(&g_bg_serial_mu);
+            return 4;
+        }
+        mw_plan_windows(total, MW_CHUNK_WINDOW_SAMPLES, MW_CHUNK_OVERLAP_SAMPLES, wins, n_win);
+    }
+
+    // Allocate ONE reusable window buffer bounded by the largest part (<= 24 s or <= 30 s = <= 1.83 MB).
+    size_t max_part = 0;
+    for (size_t i = 0; i < n_win; i++) {
+        size_t len = wins[i].end - wins[i].start;
+        if (len > max_part) max_part = len;
+    }
+    float *chunk = (!samples && max_part > 0) ? malloc(max_part * sizeof(float)) : NULL;
+    if (!samples && max_part > 0 && !chunk) {
         free(wins);
         wav_stream_close(&wav);
         pthread_mutex_unlock(&g_bg_serial_mu);
         return 4;
     }
-    mw_plan_windows(total, MW_CHUNK_WINDOW_SAMPLES, MW_CHUNK_OVERLAP_SAMPLES, wins, n_win);
 
     const char *lang = (language && *language) ? language : "auto";
-    __block NSString *acc = @"";
+    NSMutableString *joined_parts = (pause_cut && out_text) ? [NSMutableString new] : nil;
+    NSString *stitched = (!pause_cut && out_text) ? @"" : nil;
     int32_t rc = 0;
 
-    if (progress) progress(0.0, progress_ctx);
+    if (progress) progress(0.0, callback_ctx);
 
     for (size_t wi = 0; wi < n_win; ) {
         if (!bg_wait_for_dictation(cancel_flag)) { rc = 5; break; }
@@ -714,13 +958,18 @@ int32_t mw_transcribe(const float *samples,
             w_ptr = samples + w_start;
             w_got = w_count;
         } else {
-            w_got = wav_stream_read_16k(&wav, w_start, w_count, chunk);
+            bool io_err = false;
+            w_got = wav_stream_read_16k(&wav, w_start, w_count, chunk, &io_err);
+            if (io_err || (w_count > 0 && w_got == 0)) {
+                rc = 2; // Report WAV read failure (never silently drop a part).
+                break;
+            }
             w_ptr = chunk;
         }
 
         if (!has_speech(w_ptr, w_got)) {
             wi++;
-            if (progress) progress((double)wi / (double)n_win, progress_ctx);
+            if (progress) progress((double)wi / (double)n_win, callback_ctx);
             continue;
         }
 
@@ -747,7 +996,7 @@ int32_t mw_transcribe(const float *samples,
                 return;
             }
             CohereAsrOptions options = {lang, "clean", 1};
-            // Preempt this window cleanly within ~1.5 ms if a dictation starts/releases mid-decode!
+            // Preempt this part cleanly within ~1.5 ms if a dictation starts/releases mid-decode.
             cohere_asr_set_cancel_flag(g_model, &g_bg_preempt);
             int trc = cohere_asr_transcribe(g_model, w_ptr, w_got, &options, &win_out);
             cohere_asr_set_cancel_flag(g_model, NULL);
@@ -758,7 +1007,7 @@ int32_t mw_transcribe(const float *samples,
             } else if (trc != 0) {
                 cohere_asr_free_text(win_out);
                 win_out = NULL;
-                win_rc = 3;
+                win_rc = 3; // Report failed part so Retry works.
             }
             free_when_idle();
         });
@@ -769,7 +1018,7 @@ int32_t mw_transcribe(const float *samples,
             break;
         }
         if (preempted) {
-            // Dictation took priority: retry this exact window once dictation finishes!
+            // Dictation took priority: retry this exact part once dictation finishes.
             continue;
         }
         if (win_rc != 0) {
@@ -777,15 +1026,29 @@ int32_t mw_transcribe(const float *samples,
             rc = win_rc;
             break;
         }
+
+        // Back on the caller's thread (outside g_engine_q): deliver part & progress callbacks.
         if (win_out) {
             @autoreleasepool {
-                NSString *piece = [NSString stringWithUTF8String:win_out] ?: @"";
-                acc = (n_win == 1) ? piece : stitch_append_ns(acc, piece);
+                NSString *piece = [[NSString stringWithUTF8String:win_out]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+                if (piece.length > 0) {
+                    if (on_part) {
+                        const char *u = piece.UTF8String ?: "";
+                        on_part(w_start, w_start + w_got, u, callback_ctx);
+                    }
+                    if (joined_parts) {
+                        if (joined_parts.length > 0) [joined_parts appendString:@" "];
+                        [joined_parts appendString:piece];
+                    } else if (stitched) {
+                        stitched = (n_win == 1) ? piece : stitch_append_ns(stitched, piece);
+                    }
+                }
             }
             cohere_asr_free_text(win_out);
         }
         wi++;
-        if (progress) progress((double)wi / (double)n_win, progress_ctx);
+        if (progress) progress((double)wi / (double)n_win, callback_ctx);
     }
 
     free(chunk);
@@ -794,10 +1057,14 @@ int32_t mw_transcribe(const float *samples,
     pthread_mutex_unlock(&g_bg_serial_mu);
 
     if (rc != 0) return rc;
-    @autoreleasepool {
-        NSString *trimmed = [acc stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        const char *u = trimmed.UTF8String ?: "";
-        *out_text = strdup(u);
-        return *out_text ? 0 : 4;
+    if (out_text) {
+        @autoreleasepool {
+            NSString *final_s = joined_parts ?: stitched ?: @"";
+            final_s = [final_s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            const char *u = final_s.UTF8String ?: "";
+            *out_text = strdup(u);
+            if (!*out_text) return 4;
+        }
     }
+    return 0;
 }

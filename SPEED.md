@@ -211,7 +211,7 @@ git commit -m "blood/native: update shrunken libcohere.a and record speed, memor
 
 **Files changed / added (uncommitted in working tree; engine untouched):**
 - `blood/native/audio.h`, `blood/native/audio.m` *(new)* — adaptive release-tail capture (`MWTailState`), bounded `MWSampleRing` (90 s RAM cap / 40 s RAM tail + unlinked PCM16 spill file), Core Audio `inputDeviceUID` resolver/enumerator/hot-plug observer, and off-main-thread `AVAudioEngine` / fake-mic capture.
-- `blood/native/transcribe.h`, `blood/native/transcribe.m` *(new)* — overlapping-window chunk planner (`mw_plan_windows`), `TranscriptStitch` (`mw_stitch_join`), streaming WAV reader (`O(window)` RAM), dictation chunked `EV_FINAL`, shared `mw_transcribe()` C API for Meetings, and dictation-over-meeting priority preemption.
+- `blood/native/transcribe.h`, `blood/native/transcribe.m` *(new)* — overlapping-window chunk planner (`mw_plan_windows`), `TranscriptStitch` (`mw_stitch_join`), 1.4.0 `MeetingSegmenter` pause-cut segmentation (`mw_meeting_frame_levels`, `mw_meeting_regions`), streaming WAV reader (`O(window)` RAM), dictation chunked `EV_FINAL`, shared `mw_transcribe()` C API with timed-part streaming for Meetings, and dictation-over-meeting priority preemption.
 - `blood/native/host.m` *(updated)* — delegates audio & engine implementation to `audio.m` and `transcribe.m`, adds `EV_DEVICES_CHANGED = 22` coalescing, exposes `mw_host_post_utf8` / `mw_host_arm_cancel_key` / `mw_host_rehearse_if_fake`, and runs clean shutdown on `EV_QUIT`.
 
 ### 7.1 What Changed
@@ -238,18 +238,20 @@ git commit -m "blood/native: update shrunken libcohere.a and record speed, memor
      - When recording or tailing: ports `CaptureConfigurationChange` (up to `5` restarts per session into the **same** active `MWSampleRing`; if restart fails during tail, finishes cleanly with captured audio; if during recording, posts `EV_MIC_FAILED`).
 
 3. **Long recordings & shared C transcription API (`audio.m` + `transcribe.m`):**
-   - Replaced the unbounded `realloc` PCM buffer with per-take `MWSampleRing` (`90 s` = `5.76 MB` RAM cap, `40 s` = `2.56 MB` RAM tail, older samples spilled asynchronously as `int16` PCM16 via Accelerate `vDSP` to an immediately-`unlink()`ed temp file read via `pread()`). Live partials still snapshot the trailing `30 s` directly from RAM; final transcription reads the entire recording without cutting at `30 s` (`~7.6 MB` peak audio RAM even for an hour-long recording).
-   - Windowing tuned for Cohere Nano (`CK_MAX_ENC_FRAMES = 512` ≈ 40.96 s, internal split `35 s`): **`30 s` window (`480,000` samples) / `2 s` overlap (`32,000` samples, step `28 s`)** — clips `≤ 30 s` run in a single pass with zero stitching overhead; clips `> 30 s` stream window-by-window into one reusable `1.83 MB` buffer and join via `TranscriptStitch` (case/punctuation-insensitive 1–12 word overlap dedup, Unicode alphanumeric keys).
-   - Shared C entry point `mw_transcribe()` handles either a `16 kHz` mono float buffer OR a WAV file (streaming 16/24/32-bit PCM or f32, any channels/rate, bounded `O(window)` RAM) through the exact same windowing + `TranscriptStitch` path on `g_engine_q`.
-   - **Dictation priority:** background `mw_transcribe()` jobs serialize on `g_bg_serial_mu`, yield on `g_prio_cv` (50 ms timed wait so `*cancel_flag` never stalls) whenever dictation is recording, tailing, or queued, and pass `&g_bg_preempt` to `cohere_asr_set_cancel_flag()` during each window so an active meeting window aborts within `~1.5 ms` if dictation starts/releases, then transparently retries that exact window once dictation finishes with zero lost text.
+   - **Dictation:** replaced the unbounded `realloc` PCM buffer with per-take `MWSampleRing` (`90 s` = `5.76 MB` RAM cap, `40 s` = `2.56 MB` RAM tail, older samples spilled asynchronously as `int16` PCM16 via Accelerate `vDSP` to an immediately-`unlink()`ed temp file read via `pread()`). Live partials snapshot the trailing `30 s` directly from RAM; final transcription keeps overlapping **`30 s` window (`480,000` samples) / `2 s` overlap (`32,000` samples, step `28 s`)** stitched via `TranscriptStitch` into one joined `EV_FINAL` (`~7.6 MB` peak audio RAM even for an hour-long dictation; clips `≤ 30 s` run in a single pass with zero stitching overhead).
+   - **Meetings (timed parts via `mw_transcribe(..., on_part, ...)`):**
+     - Ports `Sources/MacWisprCore/MeetingSegmenter.swift` identically: `480`-sample (`30 ms`) RMS frames in dBFS, 10th-percentile noise floor over `> -110 dBFS` frames, threshold `clamp(noise_floor + 9 dB, -50 dBFS, -35 dBFS)`, `0.6 s` (`20`-frame) pause merge, `0.3 s` (`10`-frame) minimum speech filter, `0.5 s` (`8,000`-sample) onset/offset padding clamped non-overlapping, and `24 s` (`384,000`-sample) maximum region split at the quietest frame in the last `8 s` (`128,000` samples).
+     - Silent stretches never reach the model. Every non-overlapping region is `≤ 24 s` (one single Cohere pass) and reported as it finishes via `on_part(start_sample, end_sample, text, ctx)` with nothing repeated from the part before.
+     - **Bounded WAV streaming:** Pass 1 scans a WAV file in `7.5 s` (`250 × 480 = 120,000`-sample = `480 KB`) blocks into a `float` level array (`~480 KB` for 1 hour); Pass 2 reads one `≤ 24 s` (`≤ 1.46 MB`) piece at a time via `pread()` into one reusable buffer (supporting 16/24/32-bit PCM & f32, any channel count or sample rate). A 1-hour WAV (~230 MB as floats) uses **~2–6 MB** peak scratch RAM.
+     - **Dictation priority & failure reporting:** background `mw_transcribe()` jobs serialize on `g_bg_serial_mu`, yield on `g_prio_cv` (50 ms timed wait so `*cancel_flag` never stalls) between parts whenever dictation is recording, tailing, or queued, and pass `&g_bg_preempt` to `cohere_asr_set_cancel_flag()` so an in-flight meeting part yields within `~1.5 ms` and retries seamlessly after dictation finishes. Any WAV I/O error (`2`), model error (`1`), or engine error on a part (`3`) aborts immediately and returns non-zero — never silently dropped — so Retry works.
 
-### 7.2 Exact C Signatures, Event Numbers & `package.blood` Additions (for Blood / Meetings)
+### 7.2 Exact C Signatures, Event Numbers, Threading & Ownership (for Blood / Meetings)
 
 **Required `blood/package.blood` additions:**
 - `c_sources`: add `"native/audio.m"` and `"native/transcribe.m"`
 - `frameworks`: add `"CoreAudio"` and `"AudioToolbox"`
 
-**New event number (unused in `host.m` and `main.blood`, where `1..12` are taken):**
+**New event number:**
 - `22` — `EV_DEVICES_CHANGED` (no payload text; `value = 0.0`; coalesced in the event ring). Fired when macOS input devices are added/removed or the system default input changes; Settings should re-query `mw_input_devices` and `mw_default_input_name`.
 
 **New exported C signatures (`blood/native/audio.h` & `blood/native/transcribe.h`):**
@@ -267,26 +269,54 @@ int64_t mw_default_input_name(uint8_t *out, uint64_t cap);
 // the prepared or active recording engine immediately.
 void mw_set_input_device(const uint8_t *uid, uint64_t n);
 
-// Meetings / shared transcription: transcribes a 16 kHz mono float buffer (`samples != NULL`)
-// OR a WAV file (`samples == NULL`, `wav_path != NULL`) through the overlapping 30s/2s window
-// + TranscriptStitch path on the shared engine queue. Synchronous; call off the main thread.
-// Dictation always preempts and resumes this call seamlessly.
-// Returns: 0 ok, 1 invalid args / model error, 2 WAV error, 3 engine error, 4 OOM, 5 cancelled.
+// Meetings / long-audio timed-part callback (invoked as each non-empty part finishes).
+// `start_sample` / `end_sample` are 16 kHz mono sample offsets (divide by 16000.0 for seconds).
+typedef void (*mw_transcribe_part_fn)(size_t start_sample,
+                                      size_t end_sample,
+                                      const char *text,
+                                      void *ctx);
+
+// Progress callback receiving fraction in [0.0, 1.0].
 typedef void (*mw_transcribe_progress_fn)(double fraction, void *ctx);
 
+// Transcribes either a 16 kHz mono float32 buffer (`samples != NULL`) OR a WAV file
+// (`samples == NULL`, `wav_path != NULL`) on the shared engine queue.
+//
+// Modes:
+//   - `on_part != NULL` (Meetings): pause-cut non-overlapping regions <= 24 s (exact 1.4.0
+//     MeetingSegmenter rules), skips silent stretches, emits each finished part via `on_part`
+//     with no overlap repetition. `out_text` may be NULL (or non-NULL for space-joined text).
+//   - `on_part == NULL` (Joined): overlapping 30 s / 2 s windows stitched via TranscriptStitch
+//     into `*out_text` (`out_text` must be non-NULL).
+//
+// Returns:
+//   0 = ok
+//   1 = invalid args or model not loaded / failed to open
+//   2 = WAV open/parse/read I/O error
+//   3 = speech engine error on a part (never silently skipped, so Retry works)
+//   4 = out of memory
+//   5 = cancelled via *cancel_flag
 int32_t mw_transcribe(
     const float *samples,
     size_t sample_count,
     const char *wav_path,
     const char *language,                 // NULL or "" -> "auto"
     const volatile int *cancel_flag,      // optional; set non-zero to cancel (returns 5)
-    mw_transcribe_progress_fn progress,   // optional; receives [0.0 .. 1.0] per window
-    void *progress_ctx,
-    char **out_text                       // receives malloc'd UTF-8 on 0; free with mw_free_text()
+    mw_transcribe_part_fn on_part,        // optional; non-NULL enables 1.4.0 pause-cut timed parts
+    mw_transcribe_progress_fn progress,   // optional; receives [0.0 .. 1.0]
+    void *callback_ctx,                   // forwarded to both `on_part` and `progress`
+    char **out_text                       // optional when on_part != NULL; free with mw_free_text()
 );
 
 void mw_free_text(char *text);
 ```
+
+**Threading & ownership rules for `mw_transcribe`:**
+- **Caller thread:** `mw_transcribe()` is synchronous and **must be called from a background queue/thread** (never from the main thread and never from `g_engine_q`). Concurrent callers serialize on `g_bg_serial_mu`.
+- **Callback queue/thread:** Both `on_part` and `progress` **always run synchronously on the `mw_transcribe()` caller's thread, AFTER releasing `g_engine_q`**. They never run inside `g_engine_q` (so disk writes or UI dispatch inside a callback cannot stall dictation) and are delivered strictly in chronological order (`part 0, part 1, …`).
+- **Text ownership (`on_part`):** `text` is a trimmed, non-empty, NUL-terminated UTF-8 string **owned by `mw_transcribe` only for the duration of the `on_part` call**. The caller must copy it (`strdup` / `NSString` / Blood string copy) before `on_part` returns and must **not** free it.
+- **Text ownership (`out_text`):** When `out_text != NULL`, `*out_text` is set to `NULL` on entry and populated with a newly `malloc`'d UTF-8 string **only when `mw_transcribe()` returns `0`**. The caller owns it and frees it via `mw_free_text()` (or `free()`). On any error or cancel (`rc != 0`), `*out_text` remains `NULL` (parts already emitted before failure/cancel were already delivered to `on_part`).
+- **Cancel flag:** Caller owns `*cancel_flag`; it may be written asynchronously from any thread (e.g. main thread) and is polled during WAV level scanning, between parts, and every 50 ms while yielded to dictation.
 
 *(Existing `mw_start`, `mw_record_start`, `mw_record_stop`, `mw_record_cancel`, `mw_partial`, `mw_level`, `mw_load`, and `EV_KEY_DOWN (1)`..`EV_FRAME (12)` signatures are unchanged.)*
 
@@ -294,10 +324,11 @@ void mw_free_text(char *text);
 
 - **Verified in sandbox:**
   - Clean `clang -O2 -Wall -Wextra -fobjc-arc -std=c23` compilation and full `-Wl,-dead_strip` link of `host.m`, `audio.m`, `transcribe.m`, `paint.m`, `update.m`, `ed25519/*.c`, and `libcohere.a` with zero warnings.
-  - Small pure-logic verification covering: `MWTailState` (already-quiet 20 ms stop, speaking early-stop at 100 ms, continuous-speech 200 ms hard cap, quiet-before-release with speech inside hw buffer), `mw_resolve_input_device` (nil/empty/whitespace/live/unplugged fallback), `mw_plan_windows` (0, 10 s, 30 s, 65 s), `mw_stitch_join` (case/punctuation-insensitive dedup), `MWSampleRing` PCM16 unlinked-file spill & exact `pread` round-trip (`max_err < 1e-4`), and `mw_transcribe` null/cancel/short-silence argument handling.
+  - Pure-logic checks covering: `MWTailState` (already-quiet 20 ms stop, speaking early-stop at 100 ms, continuous-speech 200 ms hard cap, quiet-before-release with speech inside hw buffer), `mw_resolve_input_device` (nil/empty/whitespace/live/unplugged fallback), `mw_plan_windows` (0, 10 s, 30 s, 65 s), `mw_stitch_join` (case/punctuation-insensitive dedup), `MWSampleRing` PCM16 unlinked-file spill & `pread` round-trip (`max_err < 1e-4`), `mw_meeting_frame_levels` + `mw_meeting_regions` (all-silent → 0 regions, `< 0.3 s` click dropped, `0.4 s` pause merged, `1.6 s` pause split non-overlapping with `0.5 s` pad, `32 s` continuous speech cut right at quiet dip inside `[16 s, 24 s)`), and `mw_transcribe` arg/cancel/silent checks.
 - **Not verified yet (needs fresh session outside sandbox):**
-  - Live Metal GPU execution of `mw_transcribe()` (both float buffer and multi-minute WAV, including streaming non-16 kHz / stereo WAV resampling), long `> 30 s` dictation stitching parity, and dictation preemption timing while a meeting transcript is actively decoding on GPU.
-  - Real hardware microphone capture tail behavior (built-in mic and external USB/Bluetooth mic), live hot-plug / unplug fallback while prepared and mid-dictation, and `EV_DEVICES_CHANGED` delivery on actual device switches.
+  - Live Metal GPU execution of `mw_transcribe()` in both Meetings timed-part mode (`on_part != NULL`) and Joined mode (`on_part == NULL`), on real multi-minute / 1-hour WAVs (16 kHz mono and 48 kHz stereo), verifying part timestamps, zero repeated edge words, flat process RSS, and error propagation on a corrupted WAV or forced engine error.
+  - Live dictation preemption while `mw_transcribe()` is actively decoding a meeting part on GPU (confirming dictation runs immediately and the preempted meeting part retries cleanly with no missing or duplicated `on_part` callback).
+  - Real hardware microphone capture tail behavior (built-in mic and external USB/Bluetooth mic), live hot-plug / unplug fallback while prepared and mid-dictation, and `EV_DEVICES_CHANGED` (`22`) delivery on actual device switches.
   - `MACWISPR_FAKE_MIC` end-to-end run through the built Blood binary (`package.blood` updated with `audio.m`, `transcribe.m`, `CoreAudio`, `AudioToolbox`), including rapid cancel / re-start / quit during the release tail.
 
 ### 7.4 Things to Try in the Next Session (Commands)
@@ -338,16 +369,28 @@ int main(void) {
 EOF
 ./.speed/probe_devices
 
-# 4. Manual live checks to run once built:
+# 4. Live GPU probe for timed meeting parts, progress, bounded WAV streaming, cancel & error:
+#    - Synthesize a 60-min sparse WAV (e.g., bench/clips/sample_10s_16k.wav interleaved with 30 s
+#      silent gaps, or a 48 kHz stereo copy) in .speed/, call mw_load(model_dir), wait for EV_READY,
+#      then call mw_transcribe(NULL, 0, wav, NULL, &cancel, on_part, on_progress, &ctx, NULL) on a
+#      background thread.
+#    - Verify:
+#        a) Each on_part(start, end, text, ctx) arrives incrementally on the background thread with
+#           accurate start/end seconds (start/16000.0 .. end/16000.0), silent stretches skipped,
+#           every part <= 24 s, and no words repeated between adjacent parts.
+#        b) Peak phys_footprint stays bounded (does NOT grow by ~230 MB for a 1-hour WAV).
+#        c) Triggering mw_record_start()/stop() (with MACWISPR_FAKE_MIC) mid-meeting finishes
+#           dictation immediately and the meeting resumes the preempted part with 0 dropped parts.
+#        d) Setting cancel = 1 mid-meeting returns 5 promptly; truncating a WAV mid-data returns 2
+#           (never silently drops a failed part so Meetings Retry can re-run).
+
+# 5. Manual live checks to run once built:
 #    - Dictate and release key mid-word vs after a 0.5 s pause -> confirm final word is never clipped
 #      and window/meter drop to Writing/0 immediately on release.
 #    - Press Esc during the 200 ms tail, press hotkey again during tail, and Quit during tail ->
 #      confirm no stuck Writing state, no lost first take on fast re-press, no mixed audio.
 #    - Set inputDeviceUID via defaults write (or Settings) to a USB/BT mic, unplug it while idle
-#      and while recording -> confirm fallback to system default and EV_DEVICES_CHANGED fired.
+#      and while recording -> confirm fallback to system default and EV_DEVICES_CHANGED (22) fired.
 #    - Dictate > 45 s (and > 100 s to exercise PCM16 disk spill) -> confirm full stitched transcript
 #      beyond 30 s and flat process memory.
-#    - Run mw_transcribe() on a 2–5 min WAV on a background thread (with progress callback + cancel
-#      test) while triggering a live dictation -> confirm dictation finishes immediately and the
-#      meeting transcript resumes and completes with zero dropped words.
 ```
