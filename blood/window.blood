@@ -1,0 +1,215 @@
+/// The main window: the sidebar, and which page is shown. The page interface is described in `ui.blood`.
+namespace macwispr.window
+
+pub struct Window {
+    pub open: bool = false
+    pub pane: macwispr.app.Pane = .Home
+    hover: u32 = 0
+    down: bool = false
+    top: f64 = 0.0
+    home: macwispr.home.Page
+    appearance: macwispr.appearance.Page
+    configuration: macwispr.configuration.Page
+    sound: macwispr.sound.Page
+    history: macwispr.history_page.Page
+    meetings: macwispr.meetings.Page
+    about: macwispr.about.Page
+}
+
+pub fn new() -> Window {
+    Window {
+        home: macwispr.home.new()
+        appearance: macwispr.appearance.new()
+        configuration: macwispr.configuration.new()
+        sound: macwispr.sound.new()
+        history: macwispr.history_page.new()
+        meetings: macwispr.meetings.new()
+        about: macwispr.about.new()
+    }
+}
+
+/// Numbers of the sidebar's rows; the pages' own start at 1000.
+const ROWS: u32 = 10
+pub const TOOLBAR_MIC: u32 = 30
+pub const PAGES: u32 = 1000
+
+pub const ALL: [macwispr.app.Pane; 7] = [.Home, .Appearance, .Configuration, .Sound, .History, .Meetings, .About]
+const ICONS: [str; 7] = ["house.fill", "paintbrush.fill", "gearshape.fill", "speaker.wave.2.fill", "clock.fill", "person.2.wave.2.fill", "info.circle.fill"]
+
+pub fn title(p: macwispr.app.Pane) -> str {
+    match p { .Home => "Home", .Appearance => "Appearance", .Configuration => "Configuration", .Sound => "Sound", .History => "History", .Meetings => "Meetings", .About => "About" }
+}
+
+pub fn show(mut w: Window, mut a: macwispr.app.App, pane: macwispr.app.Pane) needs { macwispr.ui.Screen, std.sys.Fs } {
+    macwispr.ui.Ui.window_show()
+    w.open = true
+    go(mut w, mut a, pane)
+}
+
+pub fn go(mut w: Window, mut a: macwispr.app.App, pane: macwispr.app.Pane) needs { macwispr.ui.Screen, std.sys.Fs } {
+    w.pane = pane
+    w.hover = 0
+    w.down = false
+    w.top = 0.0
+    macwispr.ui.Ui.search(0, std.bytes.of_str(""))
+    macwispr.ui.Ui.window_title(std.bytes.of_str(title(pane)))
+    match pane {
+        .Home => macwispr.home.opened(mut w.home, mut a)
+        .Appearance => macwispr.appearance.opened(mut w.appearance, mut a)
+        .Configuration => macwispr.configuration.opened(mut w.configuration, mut a)
+        .Sound => macwispr.sound.opened(mut w.sound, mut a)
+        .History => macwispr.history_page.opened(mut w.history, mut a)
+        .Meetings => macwispr.meetings.opened(mut w.meetings, mut a)
+        .About => macwispr.about.opened(mut w.about, mut a)
+    }
+    draw(mut w, mut a)
+    macwispr.ui.Ui.page_top()
+}
+
+/// Draws the page and the sidebar again. Cheap enough to do after every event.
+pub fn draw(mut w: Window, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if !w.open { return }
+    let wide: f64 = 0.0
+    let tall: f64 = 0.0
+    macwispr.ui.Ui.size(macwispr.ui.PAGE, mut wide, mut tall)
+    let f = macwispr.ui.Frame { w: wide, h: tall, top: w.top, hover: w.hover, down: w.down }
+    macwispr.ui.Ui.begin(macwispr.ui.PAGE)
+    let h = match w.pane {
+        .Home => macwispr.home.draw(mut w.home, mut a, f)
+        .Appearance => macwispr.appearance.draw(mut w.appearance, mut a, f)
+        .Configuration => macwispr.configuration.draw(mut w.configuration, mut a, f)
+        .Sound => macwispr.sound.draw(mut w.sound, mut a, f)
+        .History => macwispr.history_page.draw(mut w.history, mut a, f)
+        .Meetings => macwispr.meetings.draw(mut w.meetings, mut a, f)
+        .About => macwispr.about.draw(mut w.about, mut a, f)
+    }
+    macwispr.ui.Ui.end(macwispr.ui.PAGE, h)
+    sidebar(w, a)
+    let (items, chosen) = a.mic_menu()
+    let name = if a.settings.mic.is_empty() { a.default_mic.clone() } else { a.mic_name() }
+    macwispr.ui.Ui.toolbar_mic(std.bytes.of_str(items), chosen, std.bytes.of_str("Microphone: $name\nUsed for the next dictation."))
+}
+
+priv fn sidebar(w: Window, a: macwispr.app.App) needs { macwispr.ui.Screen } {
+    let wide: f64 = 0.0
+    let tall: f64 = 0.0
+    macwispr.ui.Ui.size(macwispr.ui.SIDEBAR, mut wide, mut tall)
+    let top = macwispr.ui.Ui.top(macwispr.ui.SIDEBAR)
+    macwispr.ui.Ui.begin(macwispr.ui.SIDEBAR)
+    let y = top + 10.0
+    for i in 0..7u64 {
+        // Home alone, then the settings, then history and the rest.
+        if i == 1 || i == 4 { y += 13.0 }
+        let id = ROWS + i.to_u32()
+        let chosen = ALL[i] == w.pane
+        if chosen { macwispr.paint.Paint.fill(10.0, y, wide - 20.0, 28.0, 6.0, 6.0, macwispr.paint.ACCENT, 1.0) }
+        else { if w.hover == id { macwispr.paint.Paint.fill(10.0, y, wide - 20.0, 28.0, 6.0, 6.0, macwispr.paint.PRIMARY, if w.down { 0.10 } else { 0.05 }) } }
+        let ink = if chosen { macwispr.paint.WHITE } else { macwispr.paint.PRIMARY }
+        macwispr.ui.symbol(ICONS[i], 26.0, y + 14.0, 13.0, 0, if chosen { macwispr.paint.WHITE } else { macwispr.paint.ACCENT })
+        let _ = macwispr.ui.text_mid(title(ALL[i]), 40.0, y + 14.0, 13.0, 0, ink)
+        macwispr.paint.Paint.hit(id, 10.0, y, wide - 20.0, 28.0, std.bytes.of_str(if chosen { "${title(ALL[i])}, selected" } else { title(ALL[i]) }))
+        y += 28.0
+    }
+    // Readiness and the shortcut, always in sight.
+    let foot = top + tall - 64.0
+    macwispr.paint.Paint.fill(0.0, foot, wide, 1.0, 0.0, 0.0, macwispr.paint.PRIMARY, 0.08)
+    let (good, word) = a.status()
+    let _ = macwispr.ui.dot(good, word, 16.0, foot + 20.0, false)
+    let tw = macwispr.ui.text_mid(if a.settings.toggle { "Press" } else { "Hold" }, 16.0, foot + 43.0, 11.0, 0, macwispr.paint.TERTIARY)
+    let _ = macwispr.ui.keycaps(macwispr.settings.keys(a.settings.dictation), 16.0 + tw + 6.0, foot + 43.0, 10.0, false)
+    macwispr.ui.Ui.end(macwispr.ui.SIDEBAR, top + tall)
+}
+
+// ---- Events ----------------------------------------------------------------------------------
+
+pub fn on_hit(mut w: Window, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id >= ROWS && id < ROWS + 7 { go(mut w, mut a, ALL[(id - ROWS).to_u64()]); return }
+    if id < PAGES { return }
+    match w.pane {
+        .Home => macwispr.home.on_hit(mut w.home, mut a, id)
+        .Appearance => macwispr.appearance.on_hit(mut w.appearance, mut a, id)
+        .Configuration => macwispr.configuration.on_hit(mut w.configuration, mut a, id)
+        .Sound => macwispr.sound.on_hit(mut w.sound, mut a, id)
+        .History => macwispr.history_page.on_hit(mut w.history, mut a, id)
+        .Meetings => macwispr.meetings.on_hit(mut w.meetings, mut a, id)
+        .About => macwispr.about.on_hit(mut w.about, mut a, id)
+    }
+    draw(mut w, mut a)
+}
+
+pub fn on_value(mut w: Window, mut a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id == TOOLBAR_MIC { a.pick_mic(value); draw(mut w, mut a); return }
+    if id < PAGES { return }
+    match w.pane {
+        .Home => macwispr.home.on_value(mut w.home, mut a, id, value)
+        .Appearance => macwispr.appearance.on_value(mut w.appearance, mut a, id, value)
+        .Configuration => macwispr.configuration.on_value(mut w.configuration, mut a, id, value)
+        .Sound => macwispr.sound.on_value(mut w.sound, mut a, id, value)
+        .History => macwispr.history_page.on_value(mut w.history, mut a, id, value)
+        .Meetings => macwispr.meetings.on_value(mut w.meetings, mut a, id, value)
+        .About => macwispr.about.on_value(mut w.about, mut a, id, value)
+    }
+    draw(mut w, mut a)
+}
+
+pub fn on_text(mut w: Window, mut a: macwispr.app.App, id: u32, text: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    match w.pane {
+        .Home => macwispr.home.on_text(mut w.home, mut a, id, text)
+        .Appearance => macwispr.appearance.on_text(mut w.appearance, mut a, id, text)
+        .Configuration => macwispr.configuration.on_text(mut w.configuration, mut a, id, text)
+        .Sound => macwispr.sound.on_text(mut w.sound, mut a, id, text)
+        .History => macwispr.history_page.on_text(mut w.history, mut a, id, text)
+        .Meetings => macwispr.meetings.on_text(mut w.meetings, mut a, id, text)
+        .About => macwispr.about.on_text(mut w.about, mut a, id, text)
+    }
+    draw(mut w, mut a)
+}
+
+pub fn on_scroll(mut w: Window, mut a: macwispr.app.App, top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {
+    w.top = if top > 0.0 { top } else { 0.0 }
+    match w.pane {
+        .Home => macwispr.home.on_scroll(mut w.home, mut a, w.top)
+        .Appearance => macwispr.appearance.on_scroll(mut w.appearance, mut a, w.top)
+        .Configuration => macwispr.configuration.on_scroll(mut w.configuration, mut a, w.top)
+        .Sound => macwispr.sound.on_scroll(mut w.sound, mut a, w.top)
+        .History => macwispr.history_page.on_scroll(mut w.history, mut a, w.top)
+        .Meetings => macwispr.meetings.on_scroll(mut w.meetings, mut a, w.top)
+        .About => macwispr.about.on_scroll(mut w.about, mut a, w.top)
+    }
+    // Only History is long enough to draw in parts.
+    if w.pane == .History { draw(mut w, mut a) }
+}
+
+/// "in", "out" or "down" over a hit of the page or the sidebar.
+pub fn on_hover(mut w: Window, mut a: macwispr.app.App, id: u32, what: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if what == "out" && w.hover != id { return }
+    w.hover = if what == "out" { 0 } else { id }
+    w.down = what == "down"
+    draw(mut w, mut a)
+}
+
+/// The meeting recorder works without its page.
+pub fn toggle_meeting(mut w: Window, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } { macwispr.meetings.toggle(mut w.meetings, mut a) }
+pub fn on_meeting(mut w: Window, mut a: macwispr.app.App, kind: u32, value: f64, text: str) needs { macwispr.ui.Screen, std.sys.Fs } { macwispr.meetings.on_event(mut w.meetings, mut a, kind, value, text) }
+pub fn quitting(mut w: Window, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } { macwispr.meetings.quitting(mut w.meetings, mut a) }
+
+/// A recorded shortcut, or an empty text for Esc: only Configuration asks for keys.
+pub fn on_keys(mut w: Window, mut a: macwispr.app.App, text: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if w.pane == .Configuration { macwispr.configuration.on_text(mut w.configuration, mut a, 0, text) }
+    draw(mut w, mut a)
+}
+
+pub fn tick(mut w: Window, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if a.meeting && !(w.open && w.pane == .Meetings) { let _ = macwispr.meetings.tick(mut w.meetings, mut a) }
+    if !w.open { return }
+    let again = match w.pane {
+        .Home => macwispr.home.tick(mut w.home, mut a)
+        .Appearance => macwispr.appearance.tick(mut w.appearance, mut a)
+        .Configuration => macwispr.configuration.tick(mut w.configuration, mut a)
+        .Sound => macwispr.sound.tick(mut w.sound, mut a)
+        .History => macwispr.history_page.tick(mut w.history, mut a)
+        .Meetings => macwispr.meetings.tick(mut w.meetings, mut a)
+        .About => macwispr.about.tick(mut w.about, mut a)
+    }
+    if again { draw(mut w, mut a) }
+}

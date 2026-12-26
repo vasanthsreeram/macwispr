@@ -1,7 +1,8 @@
 #include "paint.h"
+#include "ui.h"
 #include <math.h>
 
-enum { OP_FILL, OP_STROKE, OP_TEXT, OP_SYMBOL, OP_PUSH, OP_POP, OP_CLIP, OP_PARA, OP_SHADOW, OP_HIT };
+enum { OP_FILL, OP_STROKE, OP_TEXT, OP_SYMBOL, OP_PUSH, OP_POP, OP_CLIP, OP_PARA, OP_SHADOW, OP_HIT, OP_BRAND };
 enum { MAX_SURFACES = 8 };
 
 typedef struct {
@@ -104,6 +105,11 @@ void mw_paint_hit(uint32_t id, double x, double y, double w, double h, const uin
     uint32_t at = keep(name, n);
     Op *o = add(OP_HIT);
     o->text = at; o->text_n = (uint32_t)n; o->x = x; o->y = y; o->w = w; o->h = h; o->color = id;
+}
+
+void mw_paint_brand(uint32_t what, double x, double y, double w, double h, double radius, double alpha) {
+    Op *o = add(OP_BRAND);
+    o->x = x; o->y = y; o->w = w; o->h = h; o->a = radius; o->color = what; o->alpha = alpha;
 }
 
 void mw_paint_hits(uint32_t surface, void (^each)(uint32_t id, CGRect where, NSString *name)) {
@@ -229,6 +235,8 @@ static CGPathRef box(double x, double y, double w, double h, double top, double 
     return p;
 }
 
+CGPathRef mw_box_path(CGRect r, double radius) { return box(r.origin.x, r.origin.y, r.size.width, r.size.height, radius, radius); }
+
 void mw_paint_replay(uint32_t surface) {
     List *l = &g_front[surface < MAX_SURFACES ? surface : 0];
     CGContextRef c = NSGraphicsContext.currentContext.CGContext;
@@ -330,6 +338,7 @@ void mw_paint_replay(uint32_t surface) {
                 CGPathRelease(p);
                 break;
             }
+            case OP_BRAND: mw_brand_draw(c, o->color, CGRectMake(o->x, o->y, o->w, o->h), o->a, o->alpha); break;
             case OP_PUSH:
                 CGContextSaveGState(c);
                 CGContextTranslateCTM(c, o->x, o->y);

@@ -108,7 +108,7 @@ pub fn from(raw: str, place: Place) -> Notice {
             make(true, "arrow.clockwise.circle.fill", "The speech model is damaged", "A file didn’t download correctly. Try again to fetch a fresh copy.", [.TryAgain])
         } else {
             match place {
-                .Setup => make(true, "waveform.badge.exclamationmark", "Speech model couldn’t start", "Try again. If it keeps happening, switch models in Configuration.", [.TryAgain, .OpenSpeechSettings])
+                .Setup => make(true, "waveform.badge.exclamationmark", "Speech model couldn’t start", "Try again. If it keeps happening, download it again in Configuration.", [.TryAgain, .OpenSpeechSettings])
                 .Transcription => make(true, "exclamationmark.bubble.fill", "Couldn’t write that down", "The speech model stopped unexpectedly. Please dictate it again.", [])
                 .Meeting => make(true, "person.2.slash.fill", "Couldn’t transcribe this meeting", "The recording is safe. Choose Transcribe Recording to retry.", [])
             }

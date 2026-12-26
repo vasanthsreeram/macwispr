@@ -1,0 +1,273 @@
+/// The window toolkit: how to write a page.
+///
+/// A page is a file with a `Page` struct that keeps its state and these functions; `window.blood` calls them:
+///
+///     pub fn new() -> Page
+///     /// The page comes to the front.
+///     pub fn opened(mut p: Page, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs }
+///     /// Draws everything and returns the height of the content. Called after every event, so keep nothing on the screen in mind.
+///     pub fn draw(mut p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs }
+///     /// A click on a `hit` or a button, or a yes to `Ui.ask`.
+///     pub fn on_hit(mut p: Page, mut a: macwispr.app.App, id: u32) needs { .. }
+///     /// A control: "1"/"0" from a switch, a number from a slider, the index from segments, a pop-up or a context menu,
+///     /// "return" from a text field.
+///     pub fn on_value(mut p: Page, mut a: macwispr.app.App, id: u32, value: str) needs { .. }
+///     /// The whole text of a field, at every change.
+///     pub fn on_text(mut p: Page, mut a: macwispr.app.App, id: u32, text: str) needs { .. }
+///     /// The first visible point changed. Long pages draw only what `Frame.top` and `Frame.h` show.
+///     pub fn on_scroll(mut p: Page, mut a: macwispr.app.App, top: f64) needs { .. }
+///     /// Once a second while the page is shown, for clocks. Return true to be drawn again.
+///     pub fn tick(mut p: Page, mut a: macwispr.app.App) -> bool needs { .. }
+///
+/// Numbers of hits and controls are the page's own, from 1000 up. A control keeps its state, focus and cursor as long as its
+/// number stays the same. Coordinates are points from the top left of the page, y down. Draw with `Paint`; put real controls with
+/// `Ui`; ask the app for something with `a.want(..)`. Colours follow light and dark by themselves.
+namespace macwispr.ui
+
+pub extern service Ui {
+    fn begin(surface: u32) = "mw_ui_begin"
+    fn end(surface: u32, height: f64) = "mw_ui_end"
+    fn size(surface: u32, mut w: f64, mut h: f64) = "mw_ui_size"
+    fn top(surface: u32) -> f64 = "mw_ui_top"
+
+    // Real controls. `y` is their middle, except for fields and labels, where it is their top. `RIGHT` makes `x` the right edge.
+    // `w` 0 is the control's own width. `name` is what VoiceOver says and the tool tip shows.
+    fn button(id: u32, x: f64, y: f64, w: f64, title: [u8], name: [u8], kind: u32) = "mw_ui_button"
+    fn button_width(title: [u8], kind: u32) -> f64 = "mw_ui_button_width"
+    fn toggle(id: u32, x: f64, y: f64, on: u32, name: [u8], kind: u32) = "mw_ui_switch"
+    fn slider(id: u32, x: f64, y: f64, w: f64, value: f64, low: f64, high: f64, step: f64, name: [u8]) = "mw_ui_slider"
+    /// `titles`: one a line.
+    fn segments(id: u32, x: f64, y: f64, w: f64, titles: [u8], selected: u32, name: [u8], kind: u32) = "mw_ui_segments"
+    /// `items`: one a line; "-" is a separator, "#Title" a heading, and both count. With `CLEAR` only the menu is there, over
+    /// something you have drawn: give it a height.
+    fn popup(id: u32, x: f64, y: f64, w: f64, h: f64, items: [u8], selected: u32, name: [u8], kind: u32) = "mw_ui_popup"
+    /// A text field, or with `EDITOR` many lines. `text` counts when the field appears or is emptied, never while somebody types.
+    fn field(id: u32, x: f64, y: f64, w: f64, h: f64, text: [u8], hint: [u8], name: [u8], kind: u32) = "mw_ui_field"
+    /// Text that can be selected and copied. `second` 1 is the quieter colour, `gap` the points between lines.
+    fn label(id: u32, x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, style: u32, second: u32, gap: f64) = "mw_ui_label"
+
+    /// Asks before something that cannot be undone. A yes comes as a hit on `id`.
+    fn ask(id: u32, title: [u8], text: [u8], yes: [u8]) = "mw_ui_ask"
+    /// A search field in the toolbar; its text comes to `on_text`. The window takes it away when another page opens.
+    fn search(id: u32, hint: [u8]) = "mw_toolbar_search"
+
+    // For the window itself.
+    fn window_prepare() = "mw_window_prepare"
+    fn window_show() = "mw_window_show"
+    fn window_title(title: [u8]) = "mw_window_title"
+    fn page_top() = "mw_page_top"
+    fn toolbar_mic(items: [u8], selected: u32, tip: [u8]) = "mw_toolbar_mic"
+    fn sheet_show(w: f64, h: f64) = "mw_sheet_show"
+    fn sheet_hide() = "mw_sheet_hide"
+    /// The next key press comes as a keys event instead of doing anything.
+    fn keys_listen(on: u32) = "mw_keys_listen"
+    fn key_name(key: u32, mut out: [u8]) -> i64 = "mw_key_name"
+    fn shot_begin(w: f64, h: f64, dark: u32) = "mw_shot_begin"
+    fn shot(surface: u32, w: f64, h: f64, path: [u8]) -> i32 = "mw_shot"
+}
+
+/// Everything a page may use, besides files.
+pub bundle Screen = { macwispr.paint.Paint, macwispr.ui.Ui, macwispr.host.Host }
+
+pub const PAGE: u32 = 2
+pub const SIDEBAR: u32 = 3
+pub const PANEL: u32 = 4
+pub const SHEET: u32 = 5
+
+// Kinds of controls; add them up.
+pub const SMALL: u32 = 1
+pub const LARGE: u32 = 2
+/// Pressed by Return, and in the accent colour.
+pub const RETURN: u32 = 16
+pub const ESCAPE: u32 = 32
+/// It deletes something.
+pub const RED: u32 = 64
+pub const LINK: u32 = 128
+pub const DISABLED: u32 = 256
+/// With `RETURN`: Command-Return.
+pub const COMMAND: u32 = 512
+/// The title names an SF Symbol.
+pub const SYMBOL: u32 = 1024
+pub const CHECKBOX: u32 = 2048
+pub const CLEAR: u32 = 4096
+pub const SEARCH: u32 = 8192
+pub const EDITOR: u32 = 16384
+/// The field takes the keyboard when it appears.
+pub const FOCUS: u32 = 32768
+pub const RIGHT: u32 = 65536
+
+/// What a page is drawn into.
+@derive(Copy)
+pub struct Frame {
+    pub w: f64
+    /// What can be seen at once.
+    pub h: f64
+    /// The first visible point.
+    pub top: f64 = 0.0
+    /// The hit under the pointer, 0 for none, and whether it is pressed.
+    pub hover: u32 = 0
+    pub down: bool = false
+}
+
+/// The column of a page: at most `most` wide, in the middle, with `side` points left and right. Gives its x and width.
+pub fn column(f: Frame, most: f64, side: f64) -> (f64, f64) {
+    let outer = std.f64.min(f.w, most)
+    ((f.w - outer) / 2.0 + side, outer - 2.0 * side)
+}
+
+// ---- Text ------------------------------------------------------------------------------
+
+/// Layout rounds widths up to whole pixels.
+pub fn width(text: str, size: f64, style: u32) -> f64 needs { macwispr.paint.Paint } {
+    (macwispr.paint.Paint.text_width(std.bytes.of_str(text), size, style) * 2.0).ceil() / 2.0
+}
+
+pub fn height(size: f64, style: u32) -> f64 needs { macwispr.paint.Paint } { macwispr.paint.Paint.text_height(size, style) }
+
+/// One line from its top left. Returns its width.
+pub fn text(s: str, x: f64, y: f64, size: f64, style: u32, color: u32) -> f64 needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.text(std.bytes.of_str(s), x, y, size, style, color, 1.0)
+    width(s, size, style)
+}
+
+/// One line around the middle `mid`, starting at `x`. Returns its width.
+pub fn text_mid(s: str, x: f64, mid: f64, size: f64, style: u32, color: u32) -> f64 needs { macwispr.paint.Paint } {
+    text(s, x, mid - height(size, style) / 2.0, size, style, color)
+}
+
+pub fn text_right(s: str, right: f64, mid: f64, size: f64, style: u32, color: u32) needs { macwispr.paint.Paint } {
+    let _ = text_mid(s, right - width(s, size, style), mid, size, style, color)
+}
+
+pub fn text_center(s: str, center: f64, y: f64, size: f64, style: u32, color: u32) needs { macwispr.paint.Paint } {
+    let _ = text(s, center - width(s, size, style) / 2.0, y, size, style, color)
+}
+
+/// Wrapped text. Returns its height.
+pub fn para(s: str, x: f64, y: f64, w: f64, size: f64, style: u32, color: u32) -> f64 needs { macwispr.paint.Paint } {
+    let b = std.bytes.of_str(s)
+    macwispr.paint.Paint.para(b, x, y, w, size, style, color, 1.0, 0.0, 0)
+    macwispr.paint.Paint.para_height(b, w, size, style, 0.0, 0)
+}
+
+pub fn para_height(s: str, w: f64, size: f64, style: u32) -> f64 needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.para_height(std.bytes.of_str(s), w, size, style, 0.0, 0)
+}
+
+pub fn symbol(name: str, x: f64, y: f64, size: f64, weight: u32, color: u32) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.symbol(std.bytes.of_str(name), x, y, size, weight, color, 1.0)
+}
+
+// ---- Surfaces ----------------------------------------------------------------------------
+
+/// A quiet card. Draw it first, then its content.
+pub fn card(x: f64, y: f64, w: f64, h: f64) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.fill(x, y, w, h, 14.0, 14.0, macwispr.paint.CONTROL, 1.0)
+    macwispr.paint.Paint.stroke(x, y, w, h, 14.0, 1.0, macwispr.paint.PRIMARY, 0.08)
+}
+
+/// The box around the rows of a settings section.
+pub fn form(x: f64, y: f64, w: f64, h: f64) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.fill(x, y, w, h, 6.0, 6.0, macwispr.paint.PRIMARY, 0.025)
+    macwispr.paint.Paint.stroke(x, y, w, h, 6.0, 1.0, macwispr.paint.PRIMARY, 0.06)
+}
+
+pub fn line(x: f64, y: f64, w: f64) needs { macwispr.paint.Paint } { macwispr.paint.Paint.fill(x, y, w, 1.0, 0.0, 0.0, macwispr.paint.SEPARATOR, 1.0) }
+
+/// The dark graphite surface with the ember glow; at most one on a screen. Text on it is `WHITE`.
+pub fn brand(x: f64, y: f64, w: f64, h: f64, radius: f64) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.shadow(x, y, w, h, radius, 14.0, 6.0, 0.18)
+    macwispr.paint.Paint.brand(macwispr.paint.BRAND, x, y, w, h, radius, 1.0)
+}
+
+/// A white symbol on a small graphite tile.
+pub fn tile(name: str, x: f64, y: f64, size: f64) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.brand(macwispr.paint.TILE, x, y, size, size, size * 0.28, 1.0)
+    symbol(name, x + size / 2.0, y + size / 2.0, size * 0.44, macwispr.paint.SEMIBOLD, macwispr.paint.WHITE)
+}
+
+/// Title block at the top of a settings page. Returns its height.
+pub fn header(icon: str, title: str, about: str, x: f64, y: f64) -> f64 needs { macwispr.paint.Paint } {
+    tile(icon, x, y, 38.0)
+    let top = height(20.0, macwispr.paint.SEMIBOLD)
+    let block = top + 2.0 + height(12.0, 0)
+    let _ = text(title, x + 50.0, y + 19.0 - block / 2.0, 20.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let _ = text(about, x + 50.0, y + 19.0 - block / 2.0 + top + 2.0, 12.0, 0, macwispr.paint.SECONDARY)
+    std.f64.max(38.0, block)
+}
+
+// ---- Small things ----------------------------------------------------------------------------
+
+/// A dot and a word around the middle `mid`. Returns the width.
+pub fn dot(good: bool, word: str, x: f64, mid: f64, on_dark: bool) -> f64 needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.brand(macwispr.paint.GLOW, x, mid - 3.5, 7.0, 7.0, if good { 0.0 } else { 1.0 }, 1.0)
+    let color = if on_dark { macwispr.paint.WHITE } else { macwispr.paint.SECONDARY }
+    let b = std.bytes.of_str(word)
+    macwispr.paint.Paint.text(b, x + 13.0, mid - height(12.0, macwispr.paint.MEDIUM) / 2.0, 12.0, macwispr.paint.MEDIUM, color, if on_dark { 0.55 } else { 1.0 })
+    13.0 + width(word, 12.0, macwispr.paint.MEDIUM)
+}
+
+priv fn keycap_width(key: str, size: f64) -> f64 needs { macwispr.paint.Paint } {
+    let one = std.text.decode_char(key, 0).len == key.len()
+    std.f64.max(size + 9.0, width(key, size, macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED) + (if one { 10.0 } else { 12.0 }))
+}
+
+pub fn keycaps_width(keys: Vec<str>, size: f64) -> f64 needs { macwispr.paint.Paint } {
+    let w: f64 = 0.0
+    for k in keys { w += keycap_width(k, size) + 3.0 }
+    w - 3.0
+}
+
+/// Keys as keycaps around the middle `mid`. Returns the width.
+pub fn keycaps(keys: Vec<str>, x: f64, mid: f64, size: f64, on_dark: bool) -> f64 needs { macwispr.paint.Paint } {
+    let style = macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED
+    let h = height(size, style) + 4.0
+    let at = x
+    let ink = if on_dark { macwispr.paint.WHITE } else { macwispr.paint.PRIMARY }
+    for k in keys {
+        let w = keycap_width(k, size)
+        macwispr.paint.Paint.fill(at, mid - h / 2.0, w, h, 5.0, 5.0, ink, if on_dark { 0.12 } else { 0.07 })
+        macwispr.paint.Paint.stroke(at, mid - h / 2.0, w, h, 5.0, 0.5, ink, if on_dark { 0.14 } else { 0.10 })
+        text_center(k, at + w / 2.0, mid - h / 2.0 + 2.0, size, style, ink)
+        at += w + 3.0
+    }
+    at - 3.0 - x
+}
+
+/// A bar that fills from the left, 0 to 1.
+pub fn progress(x: f64, y: f64, w: f64, part: f64) needs { macwispr.paint.Paint } {
+    macwispr.paint.Paint.fill(x, y, w, 6.0, 3.0, 3.0, macwispr.paint.PRIMARY, 0.10)
+    let p = std.f64.clamp(part, 0.0, 1.0)
+    if p > 0.0 { macwispr.paint.Paint.fill(x, y, std.f64.max(6.0, w * p), 6.0, 3.0, 3.0, macwispr.paint.EMBER, 1.0) }
+}
+
+/// A round button drawn by the page, around the middle `mid`. `strong` is the main one. Returns its width.
+pub fn pill(id: u32, title: str, x: f64, mid: f64, strong: bool, f: Frame) -> f64 needs { macwispr.paint.Paint } {
+    let w = pill_width(title)
+    let h = height(12.0, macwispr.paint.MEDIUM) + 12.0
+    let over = f.hover == id
+    let alpha = if strong { if over && f.down { 0.70 } else { if over { 0.80 } else { 0.88 } } } else { if over && f.down { 0.16 } else { if over { 0.11 } else { 0.07 } } }
+    macwispr.paint.Paint.fill(x, mid - h / 2.0, w, h, 99.0, 99.0, macwispr.paint.PRIMARY, alpha)
+    text_center(title, x + w / 2.0, mid - h / 2.0 + 6.0, 12.0, macwispr.paint.MEDIUM, if strong { macwispr.paint.WINDOW } else { macwispr.paint.PRIMARY })
+    macwispr.paint.Paint.hit(id, x, mid - h / 2.0, w, h, std.bytes.of_str(title))
+    w
+}
+
+pub fn pill_width(title: str) -> f64 needs { macwispr.paint.Paint } { width(title, 12.0, macwispr.paint.MEDIUM) + 24.0 }
+
+/// "1,234".
+pub fn count(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+test "big numbers get commas" {
+    assert count(7) == "7"
+    assert count(1234) == "1,234"
+    assert count(1234567) == "1,234,567"
+}

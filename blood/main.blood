@@ -1,48 +1,6 @@
 /// MacWispr: hold the shortcut, speak, let go. The words are typed where the cursor is.
 namespace macwispr
 
-/// macOS services from `native/host.m`.
-extern service Host {
-    fn start() = "mw_start"
-    fn wait(seconds: f64) = "mw_wait"
-    fn next_event(mut kind: u32, mut value: f64, mut out: [u8]) -> i64 = "mw_next_event"
-    fn set_icon(state: u32) = "mw_set_icon"
-    fn load(dir: [u8]) = "mw_load"
-    fn record_start() = "mw_record_start"
-    fn record_stop() = "mw_record_stop"
-    fn record_cancel() = "mw_record_cancel"
-    fn partial() = "mw_partial"
-    fn level() -> f64 = "mw_level"
-    fn released() -> u32 = "mw_released"
-    fn shortcut(key: u32, modifiers: u32) -> u32 = "mw_shortcut"
-    fn cancel_shortcut(key: u32, modifiers: u32) = "mw_cancel_shortcut"
-    fn typing() -> u32 = "mw_typing"
-    fn copy(text: [u8], flags: u32) = "mw_copy"
-    fn paste() = "mw_paste"
-    fn caret() = "mw_caret"
-    fn caret_prepare() = "mw_caret_prepare"
-    fn caret_undo() = "mw_caret_undo"
-    fn type_out(text: [u8]) = "mw_type"
-    fn sound(name: [u8], volume: f64) = "mw_sound"
-    fn write(path: [u8], data: [u8]) -> i32 = "mw_write"
-    fn set_aside(path: [u8]) -> i32 = "mw_set_aside"
-    fn ask_accessibility() = "mw_ask_accessibility"
-    fn uuid(mut out: [u8]) -> i64 = "mw_uuid"
-    fn notch(mut w: f64, mut h: f64) = "mw_notch"
-    fn hud_show(w: f64, h: f64, island: u32, radius: f64) = "mw_hud_show"
-    fn hud_hide() = "mw_hud_hide"
-    fn hud_origin(mut x: f64, mut y: f64) = "mw_hud_origin"
-    fn hud_alpha(alpha: f64) = "mw_hud_alpha"
-    fn frames(on: u32) = "mw_frames"
-    fn setting(name: [u8], mut out: [u8]) -> i64 = "mw_setting"
-    fn banner_show(surface: u32, w: f64, h: f64, say: [u8]) = "mw_banner_show"
-    fn banner_hide() = "mw_banner_hide"
-    fn open_url(url: [u8]) = "mw_open_url"
-    fn about_system(mut out: [u8]) -> i64 = "mw_about_system"
-    fn clock() -> f64 = "mw_clock"
-    fn unix_time() -> f64 = "mw_unix_time"
-}
-
 @derive(Copy, Eq) enum Phase { Loading, Ready, Recording, Writing, Broken }
 
 struct State {
@@ -50,7 +8,7 @@ struct State {
     hud: macwispr.hud.Hud
     /// The recording window is on screen.
     showing: bool = false
-    /// `Host.clock` when the recording began.
+    /// `macwispr.host.Host.clock` when the recording began.
     started: f64 = 0.0
     seconds: f64 = 0.0
     next_draft: f64 = 0.0
@@ -64,13 +22,25 @@ struct State {
     /// The problem banner, and when it goes away by itself.
     notice: Option<macwispr.notice.Notice> = .None
     notice_until: Option<f64> = .None
-    last_text: str = ""
     model: str = ""
+    /// Where this app downloads the model to.
+    own_model: str = ""
+    model_given: bool = false
     /// When the island shrinks back, and when the window goes away.
     close_at: Option<f64> = .None
     hide_at: Option<f64> = .None
-    history_path: str = ""
     quit: bool = false
+    app: macwispr.app.App
+    window: macwispr.window.Window
+    panel: macwispr.panel.Panel
+    /// What the menu bar icon says after a dictation, and until when.
+    said: Option<(u32, str, str)> = .None
+    said_until: f64 = 0.0
+    /// The app's state changed: draw what is open again.
+    stale: bool = false
+    next_tick: f64 = 0.0
+    /// Asked for Accessibility before without success.
+    repaired: bool = false
 }
 
 priv fn clock(seconds: f64) -> str {
@@ -79,16 +49,9 @@ priv fn clock(seconds: f64) -> str {
     if s < 10 { "${t / 60}:0${s}" } else { "${t / 60}:${s}" }
 }
 
-priv fn setting(name: str) -> Option<str> needs { Host } {
-    let buffer = Vec.filled<u8>(1024, 0)
-    let n = Host.setting(std.bytes.of_str(name), mut buffer)
-    if n < 0 { return .None }
-    .Some(std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? "")
-}
-
 /// The same values 1.4 saves. New installs get Classic.
-priv fn look() -> Option<macwispr.hud.Look> needs { Host } {
-    match setting("recordingWindowStyle") ?? "classic" {
+priv fn look(s: State) -> Option<macwispr.hud.Look> {
+    match s.app.settings.window {
         "none" => .None
         "island" => .Some(.Island)
         "mini" => .Some(.Mini)
@@ -96,18 +59,18 @@ priv fn look() -> Option<macwispr.hud.Look> needs { Host } {
     }
 }
 
-priv fn show_hud(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
-    let .Some(style) = look() else { s.showing = false; return }
+priv fn show_hud(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
+    let .Some(style) = look(s) else { s.showing = false; return }
     let w: f64 = 0.0
     let h: f64 = 0.0
-    Host.notch(mut w, mut h)
+    macwispr.host.Host.notch(mut w, mut h)
     let line = macwispr.paint.Paint.text_height(14.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED)
-    // Read for every dictation, so a change counts from the next one. `available` is 0 when macOS is set to reduce motion.
-    let moves = on("particleTextEnabled", true) && macwispr.particles.Sparks.available() == 1
+    // A change in Settings counts from the next dictation. `available` is 0 when macOS is set to reduce motion.
+    let moves = s.app.settings.animate && macwispr.particles.Sparks.available() == 1
     // The clock as the seed: no two dictations look alike.
     let hud = macwispr.hud.new(style, w, h, line, if moves { .Settle } else { .AtOnce }, (now * 1000000.0).to_u64())
-    if moves { Host.caret_prepare() }
-    hud.tinted = (setting("liquidGlassStyle") ?? "clear") == "tinted"
+    if moves { macwispr.host.Host.caret_prepare() }
+    hud.tinted = s.app.settings.glass == "tinted"
     hud.timer = "0:00"
     if style == .Island { macwispr.hud.open(mut hud, now) }
     s.hud = move hud
@@ -115,18 +78,17 @@ priv fn show_hud(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     s.close_at = .None
     s.hide_at = .None
     s.fade_from = .None
-    Host.hud_alpha(1.0)
+    macwispr.host.Host.hud_alpha(1.0)
     draw(mut s, now)
-    Host.frames(1)
 }
 
 /// One frame of the recording window.
-priv fn draw(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
+priv fn draw(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
     if s.hide_at is .Some(at) && now >= at {
         s.showing = false
         s.hide_at = .None
-        Host.frames(0)
-        Host.hud_hide()
+        macwispr.host.Host.frames(0)
+        macwispr.host.Host.hud_hide()
         return
     }
     let close = s.close_at is .Some(at) && now >= at
@@ -134,7 +96,7 @@ priv fn draw(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     if !s.showing { return }
     if close { if s.hud.look == .Island { macwispr.hud.close(mut s.hud, now) } else { s.hide_at = .Some(now) } }
     if s.phase == .Recording {
-        macwispr.hud.hear(mut s.hud, Host.level(), now)
+        macwispr.hud.hear(mut s.hud, macwispr.host.Host.level(), now)
         if s.hud.words.is_empty() { s.hud.timer = clock(now - s.started) }
     }
     let island = s.hud.look == .Island
@@ -144,86 +106,80 @@ priv fn draw(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     macwispr.paint.Paint.end()
     if s.fade_from is .Some(from) {
         let x = std.f64.clamp((now - from - 0.14) / 0.18, 0.0, 1.0)
-        Host.hud_alpha(x * x * (3.0 - 2.0 * x))
+        macwispr.host.Host.hud_alpha(x * x * (3.0 - 2.0 * x))
         if x >= 1.0 { s.fade_from = .None }
     }
-    Host.hud_show(w, h, if island { 1 } else { 0 }, if w == macwispr.hud.LIVE_W { 16.0 } else { h / 2.0 })
+    macwispr.host.Host.hud_show(w, h, if island { 1 } else { 0 }, if w == macwispr.hud.LIVE_W { 16.0 } else { h / 2.0 })
+    // Frames only while the next one looks different; `wait_for` wakes the rest.
+    let more = s.phase == .Recording || s.fade_from.is_some() || macwispr.hud.moving(s.hud, now)
+    macwispr.host.Host.frames(if more { 1 } else { 0 })
 }
 
-/// Saved numbers and switches; `fallback` is what 1.4 uses when nothing was saved.
-priv fn number(name: str, fallback: f64) -> f64 needs { Host } {
-    let .Some(saved) = setting(name) else { return fallback }
-    std.num.parse_f64(saved) ?? fallback
+priv fn chime(s: State, sound: str) needs { macwispr.host.Host } {
+    if !s.app.settings.sounds || sound == "None" { return }
+    macwispr.host.Host.sound(std.bytes.of_str(sound), s.app.settings.volume * 0.55)
 }
 
-priv fn on(name: str, fallback: bool) -> bool needs { Host } { number(name, if fallback { 1.0 } else { 0.0 }) != 0.0 }
-
-priv fn chime(name: str, fallback: str) needs { Host } {
-    if !on("soundFeedbackEnabled", true) { return }
-    let sound = setting(name) ?? fallback.clone()
-    if sound == "None" { return }
-    Host.sound(std.bytes.of_str(sound), std.f64.clamp(number("feedbackSoundVolume", 0.45), 0.0, 1.0) * 0.55)
-}
-
-/// 1.4's shortcuts. The preview leaves Option-Space to the released app and takes Shift-Option-Space.
-priv fn shortcuts() needs { Host } {
-    let saved = macwispr.dictation.Chord { command: false, control: false, keyCode: 49, option: true, shift: Host.released() == 0 }
-    if setting("dictationHotkey") is .Some(json) { saved = std.json.decode<macwispr.dictation.Chord>(json) ?? saved }
-    let _ = Host.shortcut(saved.keyCode.to_u32(), macwispr.dictation.modifiers(saved))
-    if setting("cancelHotkey") is .Some(json) {
-        if (try std.json.decode<macwispr.dictation.Chord>(json)) is .Ok(c) {
-            Host.cancel_shortcut(c.keyCode.to_u32(), macwispr.dictation.modifiers(c))
-        }
-    }
+/// Takes the saved shortcuts into use.
+priv fn shortcuts(mut s: State) needs { macwispr.host.Host } {
+    let d = s.app.settings.dictation
+    s.app.shortcut = macwispr.host.Host.shortcut(d.keyCode.to_u32(), macwispr.dictation.modifiers(d)) == 1
+    let c = s.app.settings.cancel
+    macwispr.host.Host.cancel_shortcut(c.keyCode.to_u32(), macwispr.dictation.modifiers(c))
 }
 
 /// Adds the dictation to `history.json`, which 1.4 and its command line tool read too.
-priv fn save(s: State, text: str, words: u64) needs { Host, std.sys.Fs } {
+priv fn save(s: State, text: str, words: u64) needs { macwispr.host.Host, std.sys.Fs } {
     let id = Vec.filled<u8>(36, 0)
-    let _ = Host.uuid(mut id)
+    let _ = macwispr.host.Host.uuid(mut id)
     let entry = macwispr.history.Entry {
         duration: s.seconds
         id: std.text.from_utf8_slice(id.view_of()) ?? ""
         text: text.clone()
-        timestamp: macwispr.history.stamp(Host.unix_time())
+        timestamp: macwispr.history.stamp(macwispr.host.Host.unix_time())
         wordCount: words
     }
-    let path = std.bytes.of_str(s.history_path)
-    let there = std.sys.Fs.exists(s.history_path) ?? true
+    let path = std.bytes.of_str(s.app.history_path())
+    let there = std.sys.Fs.exists(s.app.history_path()) ?? true
     let old = if there {
         // A file that is there but cannot be read is never replaced.
-        let .Ok(text) = (try { std.sys.Fs.read(s.history_path)? }) else { return }
+        let .Ok(text) = (try { std.sys.Fs.read(s.app.history_path())? }) else { return }
         std.text.from_utf8(text) ?? "damaged"
     } else { "" }
     let file = try { macwispr.history.insert(old, entry)? } catch {
         std.Malformed { .. } => {
-            if Host.set_aside(path) != 0 { return }
+            if macwispr.host.Host.set_aside(path) != 0 { return }
             macwispr.history.insert("", entry) ?? ""
         }
     }
-    if !file.is_empty() { let _ = Host.write(path, std.bytes.of_str(file)) }
+    if !file.is_empty() { let _ = macwispr.host.Host.write(path, std.bytes.of_str(file)) }
 }
 
 /// Brings the text to the app the user is in.
-priv fn insert(text: str) -> macwispr.dictation.Action needs { Host } {
-    let can = Host.typing()
+priv fn insert(s: State, text: str) -> macwispr.dictation.Action needs { macwispr.host.Host } {
+    let can = macwispr.host.Host.typing()
     let field = can >= 2
-    let mode = macwispr.dictation.mode(setting("insertionMode") ?? "Both")
+    let mode = macwispr.dictation.mode(s.app.settings.insertion)
     let action = macwispr.dictation.decide(mode, can % 2 == 1, field)
     let bytes = std.bytes.of_str(text)
-    if macwispr.dictation.clip(action, field, on("restoreClipboardAfterPaste", true)) is .Some(c) {
-        Host.copy(bytes, (if c.transient { 1 } else { 0 }) + (if c.concealed { 2 } else { 0 }) + (if c.restore { 4 } else { 0 }))
+    if macwispr.dictation.clip(action, field, s.app.settings.restore) is .Some(c) {
+        macwispr.host.Host.copy(bytes, (if c.transient { 1 } else { 0 }) + (if c.concealed { 2 } else { 0 }) + (if c.restore { 4 } else { 0 }))
     }
-    if action == .Paste { Host.paste() }
-    if action == .Type { Host.type_out(bytes) }
+    if action == .Paste { macwispr.host.Host.paste() }
+    if action == .Type { macwispr.host.Host.type_out(bytes) }
     action
 }
 
-priv fn begin(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
+priv fn begin(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
     if s.phase == .Recording || s.phase == .Writing { return }
     if s.phase == .Broken || s.phase == .Loading {
-        chime("feedbackSoundFailure", "Funk")
-        show_notice(mut s, if s.phase == .Broken { macwispr.notice.no_model() } else { macwispr.notice.getting_ready("") }, now)
+        chime(s, s.app.settings.error)
+        let n = match s.app.model {
+            .Fetching { part } => macwispr.notice.getting_ready(macwispr.panel.percent("The speech model is downloading:", part))
+            .Loading | .Ready => macwispr.notice.getting_ready("")
+            .Missing | .Paused { .. } | .Broken => macwispr.notice.no_model()
+        }
+        show_notice(mut s, move n, now)
         return
     }
     if s.notice.is_some() { hide_notice(mut s) }
@@ -231,50 +187,65 @@ priv fn begin(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
     s.started = now
     s.next_draft = now + 0.6
     // The microphone first: the window may take a moment, the first syllable may not.
-    Host.record_start()
-    chime("feedbackSoundStart", "Tink")
-    Host.set_icon(1)
+    macwispr.host.Host.record_start()
+    chime(s, s.app.settings.start)
     show_hud(mut s, now)
 }
 
 /// The window says how it went and leaves.
-priv fn done(mut s: State, status: str, now: f64) needs { Host } {
+priv fn done(mut s: State, status: str, now: f64) needs { macwispr.host.Host } {
     s.phase = .Ready
-    Host.set_icon(0)
+    let part = status.split(" · ")
+    say(mut s, 3, part[part.len() - 1], "MacWispr — Done · $status", now)
     macwispr.hud.finish(mut s.hud, .Done, status, now)
-    chime("feedbackSoundSuccess", "Glass")
+    chime(s, s.app.settings.done)
     s.close_at = .Some(now + (if s.hud.look == .Island { 1.1 } else { 2.8 }))
 }
 
 /// Something went wrong: the window leaves and the banner says what to do.
-priv fn failed(mut s: State, move n: macwispr.notice.Notice, now: f64) needs { Host, macwispr.hud.Drawing } {
-    if s.phase == .Recording || s.phase == .Writing { s.phase = .Ready; Host.set_icon(0) }
+priv fn failed(mut s: State, move n: macwispr.notice.Notice, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
+    if s.phase == .Recording || s.phase == .Writing { s.phase = .Ready }
     s.close_at = .Some(now)
-    chime("feedbackSoundFailure", "Funk")
+    chime(s, s.app.settings.error)
+    say(mut s, 4, "", "MacWispr — ${n.title}", now)
     show_notice(mut s, move n, now)
 }
 
 /// Pictures of the banner are drawn on this surface.
 const BANNER: u32 = 1
 
-priv fn show_notice(mut s: State, move n: macwispr.notice.Notice, now: f64) needs { Host, macwispr.hud.Drawing } {
+priv fn show_notice(mut s: State, move n: macwispr.notice.Notice, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
     macwispr.paint.Paint.begin(BANNER)
     let h = macwispr.notice.draw(n)
     macwispr.paint.Paint.end()
-    Host.banner_show(BANNER, macwispr.notice.W, h, std.bytes.of_str("${n.title}. ${n.message}"))
+    macwispr.host.Host.banner_show(BANNER, macwispr.notice.W, h, std.bytes.of_str("${n.title}. ${n.message}"))
     s.notice_until = if macwispr.notice.fades(n) is .Some(t) { .Some(now + t) } else { .None }
+    s.app.problem = .Some(n.clone())
     s.notice = .Some(move n)
+    s.stale = true
 }
 
-priv fn hide_notice(mut s: State) needs { Host } {
+priv fn hide_notice(mut s: State) needs { macwispr.host.Host } {
+    s.app.problem = .None
+    s.stale = true
     s.notice = .None
     s.notice_until = .None
-    Host.banner_hide()
+    macwispr.host.Host.banner_hide()
 }
 
 /// A click on a place the app has drawn.
-priv fn on_hit(mut s: State, id: u32, now: f64) needs { Host, macwispr.hud.Drawing } {
-    if id < macwispr.notice.FIRST || id > macwispr.notice.DISMISS { return }
+priv fn on_hit(mut s: State, id: u32, now: f64) needs { macwispr.ui.Screen, macwispr.hud.Drawing, std.sys.Fs } {
+    if id >= macwispr.panel.FIRST && id <= macwispr.panel.LAST { macwispr.panel.on_hit(mut s.panel, mut s.app, id); return }
+    match id {
+        31 => { macwispr.window.show(mut s.window, mut s.app, .About); return }
+        32 => { macwispr.host.Host.update_check(); return }
+        33 => { macwispr.window.show(mut s.window, mut s.app, .Configuration); return }
+        34 => { s.quit = true; return }
+        // The app was opened again, or its Dock icon clicked.
+        35 => { if !s.window.open { macwispr.window.show(mut s.window, mut s.app, .Home) } else { macwispr.ui.Ui.window_show() }; return }
+        _ => {}
+    }
+    if id < macwispr.notice.FIRST || id > macwispr.notice.DISMISS { macwispr.window.on_hit(mut s.window, mut s.app, id); return }
     let .Some(n) = s.notice else { return }
     if id == macwispr.notice.DISMISS { hide_notice(mut s); return }
     let i = (id - macwispr.notice.FIRST).to_u64()
@@ -284,40 +255,38 @@ priv fn on_hit(mut s: State, id: u32, now: f64) needs { Host, macwispr.hud.Drawi
     // The text can still be read after copying it.
     if action != .CopyDetails { hide_notice(mut s) }
     match action {
-        .TryAgain => { s.phase = .Loading; Host.load(std.bytes.of_str(s.model)) }
-        .OpenAccessibility => Host.ask_accessibility()
-        .OpenMicrophone => Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"))
-        .OpenStorage => Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.settings.Storage"))
-        .OpenSpeechSettings => {}
-        .PasteAgain => if !s.last_text.is_empty() { let _ = insert(s.last_text) }
+        .TryAgain => start_model(mut s, true)
+        .OpenAccessibility => macwispr.host.Host.ask_accessibility()
+        .OpenMicrophone => macwispr.host.Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"))
+        .OpenStorage => macwispr.host.Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.settings.Storage"))
+        .OpenSpeechSettings => macwispr.window.show(mut s.window, mut s.app, .Configuration)
+        .PasteAgain => paste_last(mut s, now)
         .CopyDetails => {
             let buffer = Vec.filled<u8>(256, 0)
-            let k = Host.about_system(mut buffer)
-            Host.copy(std.bytes.of_str("${std.text.from_utf8_slice(buffer.view_of()[0..k.to_u64()]) ?? ""}\n$details"), 0)
+            let k = macwispr.host.Host.about_system(mut buffer)
+            macwispr.host.Host.copy(std.bytes.of_str("${std.text.from_utf8_slice(buffer.view_of()[0..k.to_u64()]) ?? ""}\n$details"), 0)
         }
     }
-    let _ = now
 }
 
-priv fn stop(mut s: State, now: f64) needs { Host } {
+priv fn stop(mut s: State, now: f64) needs { macwispr.host.Host } {
     s.phase = .Writing
     s.seconds = now - s.started
-    Host.record_stop()
-    chime("feedbackSoundStop", "Pop")
-    Host.set_icon(2)
+    macwispr.host.Host.record_stop()
+    chime(s, s.app.settings.stop)
     s.caret = .None
     s.asked = s.showing && s.hud.arrive == .Settle
     // Found while the model works, so the animation never delays the text.
-    if s.asked { Host.caret() }
+    if s.asked { macwispr.host.Host.caret() }
     s.hud.phase = .Writing
     s.hud.timer = ""
 }
 
-priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { Host, macwispr.hud.Drawing, std.sys.Fs } {
-    let text = macwispr.dictation.tidy(raw, true)
+priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing, std.sys.Fs } {
+    let text = macwispr.dictation.tidy(raw, s.app.settings.capitalize)
     if text.is_empty() { failed(mut s, macwispr.notice.nothing_heard(), now); return }
-    s.last_text = text.clone()
-    let action = insert(text)
+    s.app.last_text = text.clone()
+    let action = insert(s, text)
     let words = macwispr.history.words(text)
     if action is .NeedsAccess | .PasswordField {
         failed(mut s, if action == .NeedsAccess { macwispr.notice.needs_accessibility() } else { macwispr.notice.password_field() }, now)
@@ -327,21 +296,23 @@ priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { Host, macwispr
         if !s.asked { land(mut s, now) }
     }
     save(s, text, words)
+    s.app.dictations += 1
+    s.stale = true
 }
 
 /// The text is typed, and it is known whether the cursor can be found: the words fly there.
-priv fn land(mut s: State, now: f64) needs { Host, macwispr.hud.Drawing } {
+priv fn land(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
     let .Some(it) = std.mem.replace(mut s.landing, .None) else { return }
     if s.showing && s.hud.arrive == .Settle && s.caret is .Some(to) {
         let x: f64 = 0.0
         let y: f64 = 0.0
-        Host.hud_origin(mut x, mut y)
+        macwispr.host.Host.hud_origin(mut x, mut y)
         let (w, h) = window(s, now)
         let from = macwispr.hud.pieces(s.hud, it.0, (x, y), w, h, now)
         let island = s.hud.look == .Island
-        macwispr.particles.send(from, to, macwispr.particles.style(setting("cursorAnimation") ?? "calm"), island, now, mut s.hud.dice)
+        macwispr.particles.send(from, to, macwispr.particles.style(s.app.settings.cursor), island, now, mut s.hud.dice)
         // Let the text leave before "Done" shows in the same place.
-        if !island { s.fade_from = .Some(now); Host.hud_alpha(0.0) }
+        if !island { s.fade_from = .Some(now); macwispr.host.Host.hud_alpha(0.0) }
     }
     done(mut s, "${macwispr.history.words(it.0)}w · ${macwispr.dictation.took(it.1)}", now)
 }
@@ -359,26 +330,181 @@ priv fn window(s: State, now: f64) -> (f64, f64) {
     if s.hud.look == .Island { (macwispr.hud.OPEN_W + 40.0, s.hud.notch_h + 149.0) } else { macwispr.hud.card_size(s.hud, now) }
 }
 
-priv fn toggles() -> bool needs { Host } { (setting("dictationMode") ?? "Hold") == "Toggle" }
+/// Puts the last text in once more, into the app that was in front before.
+priv fn paste_last(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
+    if s.app.last_text.is_empty() { return }
+    let action = insert(s, s.app.last_text.clone())
+    if action == .NeedsAccess { failed(mut s, macwispr.notice.needs_accessibility(), now) }
+    if action == .PasswordField { failed(mut s, macwispr.notice.password_field(), now) }
+}
 
-priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, macwispr.hud.Drawing, std.sys.Fs } {
-    let now = Host.clock()
+// ---- The speech model ------------------------------------------------------------------------
+
+/// Loads the model that is there. Without one it downloads only when `asked`, never by itself.
+priv fn start_model(mut s: State, asked: bool) needs { macwispr.host.Host } {
+    let dir = std.bytes.of_str(s.model)
+    // A folder given for development is taken as it is.
+    let there = macwispr.host.Host.model_there(dir) == 1 || s.model_given
+    s.stale = true
+    if there {
+        s.phase = .Loading
+        s.app.model = .Loading
+        macwispr.host.Host.load(dir)
+        return
+    }
+    s.phase = .Broken
+    if !asked { s.app.model = .Missing; return }
+    s.app.model = .Fetching { part: match s.app.model { .Paused { part } => part, _ => 0.0 } }
+    macwispr.host.Host.model_fetch(dir)
+}
+
+priv fn on_model(mut s: State, text: str, part: f64, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
+    s.stale = true
+    if text == "part" { if s.app.model is .Fetching { .. } { s.app.model = .Fetching { part: part } }; return }
+    if text == "done" { start_model(mut s, false); return }
+    s.app.model = .Broken
+    show_notice(mut s, macwispr.notice.from(text.strip_prefix("failed ") ?? text, .Setup), now)
+}
+
+// ---- What pages ask for ------------------------------------------------------------------------
+
+/// Reads what may have changed outside the app.
+priv fn refresh(mut s: State) needs { macwispr.host.Host } {
+    let p = macwispr.host.Host.permissions()
+    let before = (s.app.microphone, s.app.accessibility, s.app.muted)
+    s.app.microphone = p % 2 == 1
+    s.app.accessibility = p / 2 == 1
+    s.app.muted = macwispr.host.Host.muted() == 1
+    if before != (s.app.microphone, s.app.accessibility, s.app.muted) { s.stale = true }
+}
+
+priv fn list_mics(mut s: State) needs { macwispr.host.Host } {
+    let list = macwispr.host.mics()
+    s.app.mics = []
+    for line in list.lines() {
+        let part = line.split("\t")
+        if part.len() == 2 { s.app.mics.push(macwispr.app.Mic { uid: part[0].clone(), name: part[1].clone() }) }
+    }
+    s.app.default_mic = macwispr.host.default_mic()
+    s.stale = true
+}
+
+priv fn wants(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.Drawing, std.sys.Fs } {
+    for w in s.app.take_wants() {
+        s.stale = true
+        match w {
+            .Open { pane } => macwispr.window.show(mut s.window, mut s.app, pane)
+            .HistoryChanged => s.app.dictations += 1
+            .Shortcuts => shortcuts(mut s)
+            .AskMicrophone => macwispr.host.Host.ask_microphone()
+            .Repair => {
+                if !s.app.accessibility {
+                    if s.repaired { macwispr.host.Host.reset_accessibility() }
+                    s.repaired = true
+                    macwispr.host.Host.ask_accessibility()
+                    macwispr.host.Host.open_url(std.bytes.of_str("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"))
+                }
+                shortcuts(mut s)
+            }
+            .FetchModel | .LoadModel => start_model(mut s, true)
+            .PauseModel => {
+                macwispr.host.Host.model_stop()
+                if s.app.model is .Fetching { part } { s.app.model = .Paused { part: part } }
+            }
+            .RefetchModel => {
+                s.model = s.own_model.clone()
+                macwispr.host.Host.model_delete(std.bytes.of_str(s.model))
+                start_model(mut s, true)
+            }
+            .ShowSetup | .ShowPrivacy | .CloseSheet => {}
+            .CheckUpdates => macwispr.host.Host.update_check()
+            .CopyLast => macwispr.host.Host.copy(std.bytes.of_str(s.app.last_text), 0)
+            .PasteLast => paste_last(mut s, now)
+            .ToggleMeeting => macwispr.window.toggle_meeting(mut s.window, mut s.app)
+            .Quit => s.quit = true
+        }
+    }
+}
+
+// ---- Menu bar icon ---------------------------------------------------------------------------------
+
+/// For a moment after a dictation the icon tells how it went.
+priv fn say(mut s: State, state: u32, title: str, tip: str, now: f64) {
+    s.said = .Some((state, title.clone(), tip.clone()))
+    s.said_until = now + 2.4
+}
+
+priv fn icon(mut s: State, now: f64) needs { macwispr.host.Host } {
+    if s.said.is_some() && now >= s.said_until { s.said = .None }
+    let time = clock(now - s.started)
+    let (state, title, tip): (u32, str, str) = match s.phase {
+        .Recording => (1, time, "MacWispr — Listening $time")
+        .Writing => (2, "…", "MacWispr — Transcribing…")
+        _ => if s.app.meeting { (7, s.app.meeting_time.clone(), "MacWispr — Recording meeting ${s.app.meeting_time}") } else {
+            if s.said is .Some(it) { (it.0, it.1.replace(" ", ""), it.2.clone()) } else {
+                match s.app.model {
+                    .Ready => (0, "", "MacWispr — Dictate with your hotkey")
+                    .Loading => (6, "", "MacWispr — Loading model…")
+                    .Fetching { part } => (6, "", macwispr.panel.percent("MacWispr — Downloading the speech model:", part))
+                    _ => (5, "", "MacWispr — Setup needed: ${s.app.status().1}")
+                }
+            }
+        }
+    }
+    macwispr.host.Host.bar_state(state, std.bytes.of_str(title), std.bytes.of_str(tip))
+}
+
+/// Seconds until something happens by itself; below 0 for never.
+priv fn wait_for(s: State, now: f64) -> f64 {
+    let next: f64 = 1.0e18
+    if s.notice_until is .Some(t) { next = std.f64.min(next, t) }
+    if s.showing {
+        if s.close_at is .Some(t) { next = std.f64.min(next, t) }
+        if s.hide_at is .Some(t) { next = std.f64.min(next, t) }
+    }
+    if s.said.is_some() { next = std.f64.min(next, s.said_until) }
+    // Clocks, and permissions that change in System Settings.
+    if s.window.open || s.panel.open || s.app.meeting || s.phase == .Recording { next = std.f64.min(next, s.next_tick) }
+    if next > 1.0e17 { -1.0 } else { std.f64.max(0.0, next - now) }
+}
+
+/// After the events of one round, and when time is up.
+priv fn settle(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.Drawing, std.sys.Fs } {
+    wants(mut s, now)
+    if s.notice_until is .Some(t) && now >= t { hide_notice(mut s) }
+    if now >= s.next_tick {
+        s.next_tick = now + 1.0
+        if s.window.open || s.panel.open { refresh(mut s) }
+        macwispr.window.tick(mut s.window, mut s.app)
+        if s.app.meeting && s.panel.open { s.stale = true }
+        wants(mut s, now)
+    }
+    icon(mut s, now)
+    s.app.busy = s.phase == .Recording || s.phase == .Writing
+    if !s.stale { return }
+    s.stale = false
+    macwispr.window.draw(mut s.window, mut s.app)
+    if s.panel.open { let _ = macwispr.panel.draw(s.panel, s.app) }
+}
+
+priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwispr.ui.Screen, macwispr.hud.Drawing, std.sys.Fs } {
+    let now = macwispr.host.Host.clock()
     match kind {
-        1 => if s.phase == .Recording && toggles() { stop(mut s, now) } else { begin(mut s, now) }
-        2 => if s.phase == .Recording && !toggles() { stop(mut s, now) }
+        1 => if s.phase == .Recording && s.app.settings.toggle { stop(mut s, now) } else { begin(mut s, now) }
+        2 => if s.phase == .Recording && !s.app.settings.toggle { stop(mut s, now) }
         3 => if s.phase == .Recording {
-            Host.record_cancel()
+            macwispr.host.Host.record_cancel()
             s.phase = .Ready
-            Host.set_icon(0)
             s.close_at = .Some(now)
         }
-        4 => Host.ask_accessibility()
+        // Something about the permissions was decided.
+        4 => refresh(mut s)
         5 => s.quit = true
-        6 => if s.phase == .Loading { s.phase = .Ready; Host.set_icon(0) }
+        6 => if s.phase == .Loading { s.phase = .Ready; s.app.model = .Ready; s.stale = true }
         7 => {
             s.phase = .Broken
-            // The first launch without a model is not an error; an unreadable model is.
-            if std.sys.Fs.exists(s.model) ?? true { show_notice(mut s, macwispr.notice.from(text, .Setup), now) }
+            s.app.model = .Broken
+            show_notice(mut s, macwispr.notice.from(text, .Setup), now)
         }
         8 => if s.phase == .Recording && s.showing && s.hud.look != .Mini { macwispr.hud.say(mut s.hud, text, now) }
         9 => finish(mut s, text, value, now)
@@ -388,40 +514,85 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, m
         13 => if s.asked { s.asked = false; s.caret = caret(text); land(mut s, now) }
         12 => {
             draw(mut s, now)
-            if s.phase == .Recording && now >= s.next_draft && on("livePartialsEnabled", true) { s.next_draft = now + 0.4; Host.partial() }
+            if s.phase == .Recording && now >= s.next_draft && s.app.settings.live && s.showing && s.hud.look != .Mini { s.next_draft = now + 0.4; macwispr.host.Host.partial() }
         }
-        _ => {}
+        // The toolkit's (native/ui.h).
+        15 => {
+            let id = value.to_u32()
+            if id >= macwispr.panel.FIRST && id <= macwispr.panel.LAST { macwispr.panel.on_value(mut s.panel, mut s.app, id, text); s.stale = true } else {
+                macwispr.window.on_value(mut s.window, mut s.app, id, text)
+            }
+        }
+        16 => macwispr.window.on_text(mut s.window, mut s.app, value.to_u32(), text)
+        17 => {
+            let id = value.to_u32()
+            if id >= macwispr.panel.FIRST && id <= macwispr.panel.LAST { macwispr.panel.on_hover(mut s.panel, s.app, id, text) } else {
+                macwispr.window.on_hover(mut s.window, mut s.app, id, text)
+            }
+        }
+        18 => macwispr.window.on_scroll(mut s.window, mut s.app, value)
+        19 => s.stale = true
+        20 => { s.window.open = value != 0.0; if s.window.open { refresh(mut s); s.stale = true } }
+        21 => macwispr.window.on_keys(mut s.window, mut s.app, text)
+        22 => list_mics(mut s)
+        23 => on_model(mut s, text, value, now)
+        24 => if value == 0.0 { s.panel.open = false } else {
+            refresh(mut s)
+            list_mics(mut s)
+            macwispr.panel.show(mut s.panel, s.app)
+        }
+        _ => if kind >= 40 && kind < 60 { macwispr.window.on_meeting(mut s.window, mut s.app, kind, value, text); s.stale = true }
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let support = "$home/Library/Application Support"
-    let model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? "$support/MacWispr/models/cohere-transcribe-2.0-nano-q8"
-    let s = State { hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0, .AtOnce, 1), model: model.clone() }
-    provide { Host, macwispr.hud.Drawing } {
-        Host.start()
-        let own = if Host.released() == 1 { "$support/MacWispr" } else { "$support/MacWispr Blood" }
+    let support = "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Application Support"
+    provide { macwispr.host.Host, macwispr.ui.Ui, macwispr.hud.Drawing } {
+        macwispr.host.Host.start()
+        macwispr.host.Host.bar_start()
+        macwispr.ui.Ui.window_prepare()
+        let own = if macwispr.host.Host.released() == 1 { "$support/MacWispr" } else { "$support/MacWispr Blood" }
         let folder = std.sys.Env.var("MACWISPR_DATA_DIR") ?? own
         try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => {} }
-        s.history_path = "$folder/history.json"
-        shortcuts()
-        Host.set_icon(0)
-        Host.load(std.bytes.of_str(model))
+        let s = State {
+            hud: macwispr.hud.new(.Classic, 0.0, 32.0, 17.0, .AtOnce, 1)
+            app: macwispr.app.new(macwispr.settings.load(true))
+            window: macwispr.window.new()
+            panel: macwispr.panel.Panel {}
+        }
+        s.app.version = macwispr.host.version()
+        // A preview uses the released app's model when there is one, and never changes it.
+        s.own_model = "$folder/models/cohere-transcribe-2.0-nano-q8"
+        let shared = "$support/MacWispr/models/cohere-transcribe-2.0-nano-q8"
+        s.model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? (if macwispr.host.Host.model_there(std.bytes.of_str(shared)) == 1 { shared } else { s.own_model.clone() })
+        s.model_given = std.sys.Env.var("MACWISPR_COHERE_MODEL").is_some()
+        s.app.folder = move folder
+        shortcuts(mut s)
+        refresh(mut s)
+        list_mics(mut s)
+        start_model(mut s, false)
         let buffer = Vec.filled<u8>(262144, 0)
+        settle(mut s, macwispr.host.Host.clock())
         while !s.quit {
-            Host.wait(if s.notice_until is .Some(t) { std.f64.max(0.01, t - Host.clock()) } else { -1.0 })
-            if s.notice_until is .Some(t) && Host.clock() >= t { hide_notice(mut s) }
+            macwispr.host.Host.wait(wait_for(s, macwispr.host.Host.clock()))
+            let drawn = false
+            let said = false
             loop {
                 let kind: u32 = 0
                 let value: f64 = 0.0
-                let n = Host.next_event(mut kind, mut value, mut buffer)
+                let n = macwispr.host.Host.next_event(mut kind, mut value, mut buffer)
                 if n < 0 { break }
                 let text = std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? ""
                 on_event(mut s, kind, value, text)
+                if kind == 12 { drawn = true } else { said = true }
             }
+            // What happened between two frames shows at once, and starts the frames again.
+            let now = macwispr.host.Host.clock()
+            if s.showing && (said || !drawn) { draw(mut s, now) }
+            settle(mut s, now)
         }
-        Host.caret_undo()
+        macwispr.window.quitting(mut s.window, mut s.app)
+        macwispr.host.Host.caret_undo()
     }
     0
 }

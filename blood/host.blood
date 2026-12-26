@@ -1,0 +1,95 @@
+/// What macOS does for the app. Everything that happens comes back as an event (`Host.next_event`);
+/// the numbers are in `native/host.m` and `native/ui.h`.
+namespace macwispr.host
+
+pub extern service Host {
+    fn start() = "mw_start"
+    fn wait(seconds: f64) = "mw_wait"
+    fn next_event(mut kind: u32, mut value: f64, mut out: [u8]) -> i64 = "mw_next_event"
+    fn load(dir: [u8]) = "mw_load"
+    fn record_start() = "mw_record_start"
+    fn record_stop() = "mw_record_stop"
+    fn record_cancel() = "mw_record_cancel"
+    fn partial() = "mw_partial"
+    fn level() -> f64 = "mw_level"
+    fn released() -> u32 = "mw_released"
+    fn shortcut(key: u32, modifiers: u32) -> u32 = "mw_shortcut"
+    fn cancel_shortcut(key: u32, modifiers: u32) = "mw_cancel_shortcut"
+    fn typing() -> u32 = "mw_typing"
+    fn copy(text: [u8], flags: u32) = "mw_copy"
+    fn paste() = "mw_paste"
+    fn caret() = "mw_caret"
+    fn caret_prepare() = "mw_caret_prepare"
+    fn caret_undo() = "mw_caret_undo"
+    fn type_out(text: [u8]) = "mw_type"
+    fn sound(name: [u8], volume: f64) = "mw_sound"
+    fn write(path: [u8], data: [u8]) -> i32 = "mw_write"
+    fn set_aside(path: [u8]) -> i32 = "mw_set_aside"
+    /// Bit 0: the microphone is allowed. Bit 1: Accessibility is on.
+    fn permissions() -> u32 = "mw_permissions"
+    fn ask_microphone() = "mw_ask_microphone"
+    fn ask_accessibility() = "mw_ask_accessibility"
+    /// Accessibility that macOS shows as on but denies, as after an update: asks again from scratch.
+    fn reset_accessibility() = "mw_reset_accessibility"
+    fn uuid(mut out: [u8]) -> i64 = "mw_uuid"
+    fn notch(mut w: f64, mut h: f64) = "mw_notch"
+    fn hud_show(w: f64, h: f64, island: u32, radius: f64) = "mw_hud_show"
+    fn hud_hide() = "mw_hud_hide"
+    fn hud_origin(mut x: f64, mut y: f64) = "mw_hud_origin"
+    fn hud_alpha(alpha: f64) = "mw_hud_alpha"
+    fn frames(on: u32) = "mw_frames"
+    fn banner_show(surface: u32, w: f64, h: f64, say: [u8]) = "mw_banner_show"
+    fn banner_hide() = "mw_banner_hide"
+    fn open_url(url: [u8]) = "mw_open_url"
+    fn version(mut out: [u8]) -> i64 = "mw_version"
+    fn about_system(mut out: [u8]) -> i64 = "mw_about_system"
+    fn clock() -> f64 = "mw_clock"
+    fn unix_time() -> f64 = "mw_unix_time"
+    fn utc_offset() -> f64 = "mw_utc_offset"
+
+    // Settings and sound devices (native/settings.m).
+    fn setting(name: [u8], mut out: [u8]) -> i64 = "mw_setting"
+    /// `sort`: 0 text, 1 switch, 2 number, 3 JSON kept as data, 4 forget it.
+    fn save(name: [u8], sort: u32, value: [u8]) = "mw_save"
+    /// "uid\tname" a line.
+    fn mics(mut out: [u8]) -> i64 = "mw_mics"
+    fn default_mic(mut out: [u8]) -> i64 = "mw_default_mic"
+    fn muted() -> u32 = "mw_muted"
+
+    // The speech model on disk (native/model.m).
+    fn model_there(dir: [u8]) -> u32 = "mw_model_there"
+    /// Continues where it stopped. Model events tell how far it is.
+    fn model_fetch(dir: [u8]) = "mw_model_fetch"
+    fn model_stop() = "mw_model_stop"
+    fn model_delete(dir: [u8]) = "mw_model_delete"
+
+    // Menu bar and updates (native/menubar.m, native/update.m).
+    fn bar_start() = "mw_bar_start"
+    fn bar_state(state: u32, title: [u8], tip: [u8]) = "mw_bar_state"
+    fn panel_show(h: f64) = "mw_panel_show"
+    fn panel_hide() = "mw_panel_hide"
+    fn update_check() = "mw_update_check"
+    /// 0 in previews, which have no feed.
+    fn update_possible() -> u32 = "mw_update_possible"
+}
+
+/// What a host function wrote.
+priv fn text(buffer: Vec<u8>, n: i64) -> str { if n <= 0 { "" } else { std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? "" } }
+
+pub fn mics() -> str needs { Host } {
+    let b = Vec.filled<u8>(16384, 0)
+    let n = Host.mics(mut b)
+    text(b, n)
+}
+
+pub fn default_mic() -> str needs { Host } {
+    let b = Vec.filled<u8>(1024, 0)
+    let n = Host.default_mic(mut b)
+    text(b, n)
+}
+
+pub fn version() -> str needs { Host } {
+    let b = Vec.filled<u8>(64, 0)
+    let n = Host.version(mut b)
+    text(b, n)
+}

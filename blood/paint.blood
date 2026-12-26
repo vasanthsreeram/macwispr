@@ -17,6 +17,9 @@ pub extern service Paint {
     /// The shadow of a box, only outside it.
     fn shadow(x: f64, y: f64, w: f64, h: f64, radius: f64, blur: f64, dy: f64, alpha: f64) = "mw_paint_shadow"
     /// A place to click, with its name for VoiceOver. The host answers with a hit event.
+    /// The app's own surfaces: `BRAND` and the rest. For `LOGO` a radius above 0 adds its glow.
+    fn brand(what: u32, x: f64, y: f64, w: f64, h: f64, radius: f64, alpha: f64) = "mw_paint_brand"
+    /// `name` can go on after tabs: "name\ttool tip\tcontext menu, one item a line".
     fn hit(id: u32, x: f64, y: f64, w: f64, h: f64, name: [u8]) = "mw_paint_hit"
     fn text_width(text: [u8], size: f64, style: u32) -> f64 = "mw_text_width"
     fn text_height(size: f64, style: u32) -> f64 = "mw_text_height"
@@ -33,6 +36,16 @@ pub const ACCENT: u32 = 5
 pub const GREEN: u32 = 6
 /// The see-through material of a floating window; a flat colour in pictures.
 pub const CARD: u32 = 11
+pub const ORANGE: u32 = 7
+pub const SEPARATOR: u32 = 8
+pub const LINK: u32 = 9
+pub const EMBER: u32 = 0x1FF453B
+pub const BRAND: u32 = 1
+pub const TILE: u32 = 2
+pub const BACKDROP: u32 = 3
+pub const LOGO: u32 = 4
+/// A status dot with its light; radius 0 is green, 1 orange.
+pub const GLOW: u32 = 5
 pub const BLACK: u32 = 0x1000000
 pub const WHITE: u32 = 0x1FFFFFF
 
