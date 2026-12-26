@@ -138,13 +138,18 @@ uint32_t mw_sparks_available(void) {
     return g_dots && g_words;
 }
 
-uint64_t mw_sparks_ink(const uint8_t *text, uint64_t n, float *out, uint64_t cap) {
-    NSString *s = [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] ?: @"";
-    NSAttributedString *string = [[NSAttributedString alloc] initWithString:s attributes:@{
-        NSFontAttributeName: mw_font(14, 1, 1, 0), NSForegroundColorAttributeName: NSColor.whiteColor}];
+// The ink of one word: x, y pairs. Any thread.
+static NSData *ink_of(NSString *s, NSFont *font) {
+    static NSCache<NSString *, NSData *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 600; });
+    NSData *known = [cache objectForKey:s];
+    if (known) return known;
+    NSMutableData *out = [NSMutableData new];
+    NSAttributedString *string = [[NSAttributedString alloc] initWithString:s attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.whiteColor}];
     NSSize size = string.size;
     int w = (int)ceil(size.width), h = (int)ceil(size.height);
-    if (w <= 0 || h <= 0 || w >= 2000) return 0;
+    if (w <= 0 || h <= 0 || w >= 2000) return out;
     CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
     CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, w, gray, (CGBitmapInfo)kCGImageAlphaNone);
     CGColorSpaceRelease(gray);
@@ -153,15 +158,30 @@ uint64_t mw_sparks_ink(const uint8_t *text, uint64_t n, float *out, uint64_t cap
     [string drawAtPoint:NSZeroPoint];
     [NSGraphicsContext restoreGraphicsState];
     const uint8_t *p = CGBitmapContextGetData(c);
-    uint64_t k = 0;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-        if (p[y * w + x] <= 90 || k * 2 + 2 > cap) continue;
-        out[k * 2] = x + 0.5f;
-        out[k * 2 + 1] = y + 0.5f;
-        k++;
+        if (p[y * w + x] <= 90) continue;
+        float at[2] = {x + 0.5f, y + 0.5f};
+        [out appendBytes:at length:sizeof at];
     }
     CGContextRelease(c);
+    [cache setObject:out forKey:s];
+    return out;
+}
+
+uint64_t mw_sparks_ink(const uint8_t *text, uint64_t n, float *out, uint64_t cap) {
+    NSData *d = ink_of([[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] ?: @"", mw_font(14, 1, 1, 0));
+    uint64_t k = MIN(d.length / (2 * sizeof(float)), cap / 2);
+    memcpy(out, d.bytes, k * 2 * sizeof(float));
     return k;
+}
+
+// Prepares words while somebody still speaks, one a line, off the main thread. Then nothing has to be drawn when the key is released.
+void mw_sparks_warm(const uint8_t *text, uint64_t n) {
+    static dispatch_queue_t queue;
+    if (!queue) queue = dispatch_queue_create("macwispr.ink", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    NSString *s = [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] ?: @"";
+    NSFont *font = mw_font(14, 1, 1, 0); // its cache belongs to the main thread
+    dispatch_async(queue, ^{ @autoreleasepool { for (NSString *w in [s componentsSeparatedByString:@"\n"]) if (w.length) ink_of(w, font); } });
 }
 
 // ---- Drawing ---------------------------------------------------------------------------

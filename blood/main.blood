@@ -37,6 +37,8 @@ struct State {
     /// What the menu bar icon says after a dictation, and until when.
     said: Option<(u32, str, str)> = .None
     said_until: f64 = 0.0
+    /// "Paste again" from the panel waits for the app in front.
+    paste_at: Option<f64> = .None
     /// The app's state changed: draw what is open again.
     stale: bool = false
     next_tick: f64 = 0.0
@@ -351,6 +353,7 @@ priv fn start_model(mut s: State, asked: bool) needs { macwispr.host.Host } {
     // A folder given for development is taken as it is.
     let there = macwispr.host.Host.model_there(dir) == 1 || s.model_given
     s.stale = true
+    s.app.model_problem = .None
     if there {
         s.phase = .Loading
         s.app.model = .Loading
@@ -367,8 +370,14 @@ priv fn on_model(mut s: State, text: str, part: f64, now: f64) needs { macwispr.
     s.stale = true
     if text == "part" { if s.app.model is .Fetching { .. } { s.app.model = .Fetching { part: part } }; return }
     if text == "done" { start_model(mut s, false); return }
+    model_failed(mut s, text.strip_prefix("failed ") ?? text, now)
+}
+
+priv fn model_failed(mut s: State, why: str, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
+    let n = macwispr.notice.from(why, .Setup)
     s.app.model = .Broken
-    show_notice(mut s, macwispr.notice.from(text.strip_prefix("failed ") ?? text, .Setup), now)
+    s.app.model_problem = .Some(n.clone())
+    show_notice(mut s, move n, now)
 }
 
 // ---- What pages ask for ------------------------------------------------------------------------
@@ -422,7 +431,7 @@ priv fn wants(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.D
                 start_model(mut s, true)
             }
             .ListMics => list_mics(mut s)
-            .CopyProblem => if s.app.problem is .Some(n) { copy_details("${n.title}\n${n.details}") }
+            .CopyProblem => if s.app.model_problem is .Some(n) { copy_details("${n.title}\n${n.details}") }
             .ShowSetup | .ShowPrivacy => {
                 if !s.window.open { macwispr.window.show(mut s.window, mut s.app, .Home) }
                 s.sheet = if w == .ShowSetup { .Setup } else { .Privacy }
@@ -430,7 +439,8 @@ priv fn wants(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.D
             .CloseSheet => { s.sheet = .Closed; macwispr.ui.Ui.sheet_hide() }
             .CheckUpdates => macwispr.host.Host.update_check()
             .CopyLast => macwispr.host.Host.copy(std.bytes.of_str(s.app.last_text), 0)
-            .PasteLast => paste_last(mut s, now)
+            // The panel had the keyboard; the app before it needs a moment to come back.
+            .PasteLast => { macwispr.host.Host.panel_back(); s.paste_at = .Some(now + 0.25) }
             .ToggleMeeting => macwispr.window.toggle_meeting(mut s.window, mut s.app)
             .Quit => s.quit = true
         }
@@ -474,6 +484,7 @@ priv fn wait_for(s: State, now: f64) -> f64 {
         if s.hide_at is .Some(t) { next = std.f64.min(next, t) }
     }
     if s.said.is_some() { next = std.f64.min(next, s.said_until) }
+    if s.paste_at is .Some(t) { next = std.f64.min(next, t) }
     // Clocks, and permissions that change in System Settings.
     if s.window.open || s.panel.open || s.app.meeting || s.phase == .Recording { next = std.f64.min(next, s.next_tick) }
     if next > 1.0e17 { -1.0 } else { std.f64.max(0.0, next - now) }
@@ -483,6 +494,7 @@ priv fn wait_for(s: State, now: f64) -> f64 {
 priv fn settle(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.Drawing, std.sys.Fs } {
     wants(mut s, now)
     if s.notice_until is .Some(t) && now >= t { hide_notice(mut s) }
+    if s.paste_at is .Some(t) && now >= t { s.paste_at = .None; paste_last(mut s, now) }
     if now >= s.next_tick {
         s.next_tick = now + 1.0
         if s.window.open || s.panel.open { refresh(mut s) }
@@ -521,10 +533,12 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwisp
         6 => if s.phase == .Loading { s.phase = .Ready; s.app.model = .Ready; s.stale = true }
         7 => {
             s.phase = .Broken
-            s.app.model = .Broken
-            show_notice(mut s, macwispr.notice.from(text, .Setup), now)
+            model_failed(mut s, text, now)
         }
-        8 => if s.phase == .Recording && s.showing && s.hud.look != .Mini { macwispr.hud.say(mut s.hud, text, now) }
+        8 => if s.phase == .Recording && s.showing && s.hud.look != .Mini {
+            macwispr.hud.say(mut s.hud, text, now)
+            if s.hud.arrive == .Settle { macwispr.particles.Sparks.warm(std.bytes.of_str(std.text.join(macwispr.hud.tokens(text), "\n"))) }
+        }
         9 => finish(mut s, text, value, now)
         10 => failed(mut s, macwispr.notice.from(text, .Transcription), now)
         11 => failed(mut s, macwispr.notice.no_audio(), now)
@@ -582,7 +596,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         // A preview uses the released app's model when there is one, and never changes it.
         s.own_model = "$folder/models/cohere-transcribe-2.0-nano-q8"
         let shared = "$support/MacWispr/models/cohere-transcribe-2.0-nano-q8"
-        s.model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? (if macwispr.host.Host.model_there(std.bytes.of_str(shared)) == 1 { shared } else { s.own_model.clone() })
+        s.model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? (if std.sys.Env.var("MACWISPR_MODEL_MIRROR").is_none() && macwispr.host.Host.model_there(std.bytes.of_str(shared)) == 1 { shared } else { s.own_model.clone() })
         s.model_given = std.sys.Env.var("MACWISPR_COHERE_MODEL").is_some()
         s.app.folder = move folder
         shortcuts(mut s)

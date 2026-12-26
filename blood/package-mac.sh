@@ -39,6 +39,7 @@ cat > "$APP/Contents/Info.plist" <<P
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAudioCaptureUsageDescription</key><string>MacWispr records audio from other apps (calls, meetings) only while you record a meeting. Audio and transcripts stay on this Mac.</string>
   <key>NSMicrophoneUsageDescription</key><string>MacWispr listens while you hold the shortcut and writes down what you say, on this Mac.</string>
 </dict></plist>
 P

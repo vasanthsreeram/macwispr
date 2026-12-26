@@ -70,7 +70,7 @@ priv fn setup(a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
         .Missing => "MacWispr needs to download it once: 473 MB. It then works without internet, and your voice stays on this Mac."
         .Fetching { part } => "Downloading… ${(part * 472.7).to_u64()} of 473 MB"
         .Paused { part } => "Stopped at ${(part * 100.0).to_u64()}%. It goes on from there."
-        .Broken => if a.problem is .Some(n) { "${n.title}. ${n.message}" } else { "It couldn’t start." }
+        .Broken => if a.model_problem is .Some(n) { "${n.title}. ${n.message}" } else { "It couldn’t start." }
     }
     let mid = check(a.model == .Ready, "Speech model", about, mut y, 90.0)
     match a.model {

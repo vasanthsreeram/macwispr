@@ -13,6 +13,7 @@ static MWBar *g_bar;
 static NSStatusItem *g_item;
 static NSPopover *g_popover;
 static MWPaintView *g_panel;
+static NSRunningApplication *g_before; // the app in front before the panel opened
 
 @implementation MWBar
 // Blood draws the panel first and then shows it.
@@ -107,7 +108,12 @@ void mw_panel_show(double height) {
     if (g_popover.shown || !g_item.button.window) return;
     [g_popover showRelativeToRect:g_item.button.bounds ofView:g_item.button preferredEdge:NSRectEdgeMinY];
     [g_item.button highlight:YES];
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front.processIdentifier != getpid()) g_before = front;
     [NSApp activateIgnoringOtherApps:YES];
 }
+
+// Gives the keyboard back to the app that had it, so that text can go there.
+void mw_panel_back(void) { [g_before activateWithOptions:0]; }
 
 void mw_panel_hide(void) { [g_popover performClose:nil]; }

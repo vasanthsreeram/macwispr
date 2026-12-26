@@ -6,19 +6,20 @@ What a user of 1.4.0 has, and where the Blood app stands. **Same**: ported and c
 
 ## Try it
 
-Needs macOS 15, an Apple silicon Mac, Blood 0.0.23, and the Cohere Nano model that 1.4.0 downloads (the preview does not download it yet).
+Needs macOS 15, an Apple silicon Mac, Blood 0.0.23, and the Cohere Nano model that 1.4.0 downloads (or the preview downloads it, after asking).
 
     cd blood && BLOOD=/path/to/blood ./package-mac.sh && open "../dist/MacWispr Blood.app"
 
 Hold Shift-Option-Space, speak, let go. The preview has its own settings and history and can run next to 1.4.0.
-Island instead of Classic: `defaults write com.vasanthsreeram.macwispr.blood recordingWindowStyle island`
 
 ## Must be there before the switch to Blood
 
 | | State |
 |---|---|
-| Settings > Appearance: a switch "Text animation", with the caption "Words glide to your cursor", for `particleTextEnabled` | Open, comes with that page |
+| Settings > Appearance: a switch "Text animation", with the caption "Words glide to your cursor", for `particleTextEnabled` | Written, not tried by hand |
 | Tried by hand: Off, Reduce Motion, and an update from 1.4.0 with it off | Open |
+| "Share anonymous usage data" and "Appear on public leaderboard" do what they say. The switches keep 1.4's values, but nothing is sent, and turning the leaderboard off does not remove the row | Open |
+| "Save audio + text locally" saves something. The switch keeps its value, and the folder can be opened and cleared | Open |
 
 ## Recording window
 
@@ -72,7 +73,7 @@ particles were not what made the app feel slow. The flight now takes 21 frames i
 Off (changed on request): 1.4's value `particleTextEnabled` decides, so whoever turned it off stays off. `cursorAnimation` only picks the style when it is on.
 Off means no dots, no blur or glide to the cursor and no fade on arriving words, in every style; 1.4 still faded words in. macOS Reduce Motion does the same.
 The value is read at the start of every dictation, so no restart is needed. The level bars and the opening and closing of the window stay, and with the closing
-Island its words still fade out. Until the switch exists: `defaults write com.vasanthsreeram.macwispr.blood particleTextEnabled -bool false`.
+Island its words still fade out. The switch is "Text animation" in Appearance.
 
 ### Delay
 
@@ -98,10 +99,10 @@ key to there is not included. For Blood it counts from the queued key event. The
 | Start, stop, done and error sounds, volume | Same | The microphone opens at the first sound instead of 0.12 s later, so the start sound can be in the recording |
 | Capital first letter, joined spaces | Same | |
 | Speech engine | Same | 102 of 102 test clips give the same text as the engine of the first preview |
-| Microphone choice | Open | Uses the system's |
+| Microphone choice | Partly | Can be picked in Configuration, the toolbar and the menu bar panel, and is saved as in 1.4. The recorder does not use it yet |
 | Long recordings in overlapping parts | Open | One pass; live words use the last 30 s |
 | Finding the text cursor, also in browsers and Electron apps | Same | Ported line by line; tried with a made-up position only |
-| "Paste again" and "Copy" in the menu | Open | |
+| "Paste again" and "Copy" in the menu | Written, not tried | Gives the keyboard back to the app in front first; 1.4 pasted at once |
 
 ## Data and settings
 
@@ -109,15 +110,27 @@ key to there is not included. For Blood it counts from the queued key event. The
 |---|---|---|
 | `history.json` | Same | New entries go in front; every older entry keeps its exact bytes. Tested with a 24-entry file from 1.4.0. A damaged file is moved aside, never overwritten |
 | Settings under `com.vasanthsreeram.macwispr` | Same for those used so far | Names and values are unchanged |
-| Model folder | Same | Found and used, never changed |
+| Model folder | Same | Found and used. The released app downloads into it and "Re-download" replaces it; a preview has its own and never changes the released app's |
 | Updates | Same feed and key | Own updater, see below. Not yet tried from click to relaunch |
-| Meetings folder, leaderboard identity, usage data choice | Open | Left untouched |
+| Usage data and leaderboard choice | Same | Nothing is sent yet, see above |
+| Meetings folder, leaderboard identity | Open | Left untouched |
 
 ## Windows and the rest
 
-All open: Home with week and streak, History with search, Meetings (microphone and other apps, notes, retry), Appearance, Configuration,
-Sound, About, first-run setup with the model download, the menu bar panel, Shortcuts actions, opt-in usage data (never words or audio),
-the menu bar icon's states, saving audio for debugging, and the `macwispr` command with its MCP server.
+"Written" means that it compiles and one picture was compared with 1.4's by eye. Nothing here was clicked through yet.
+
+| 1.4.0 | State | Notes |
+|---|---|---|
+| Main window, sidebar, toolbar with the microphone menu | Written | Drawn by Blood, with real macOS controls. Size and place are remembered |
+| Appearance | Written | The four window tiles move closer in a narrow window; 1.4 cuts the last one off |
+| Configuration | Written | One speech model, so no choice and no "Recommended". The leaderboard line does not show the public name |
+| Sound, About | Written | About names mlx-asm as the engine |
+| First-run setup | Written | New: asks before the 473 MB download, can stop, goes on from there, checks SHA-256. Microphone has an Allow button |
+| Usage data sheet | Written | Opens from Configuration; not shown by itself after the first start, because nothing is sent |
+| Menu bar panel | Written | "Last dictation" cannot be selected with the mouse; Copy takes all of it |
+| Menu bar icon's states | Written | |
+| Home, History, Meetings | Open here | Written on another branch |
+| Shortcuts actions, sending usage data, saving audio for debugging, the `macwispr` command with its MCP server | Open | |
 
 Not reachable in 1.4.0, so not planned: the leaderboard page, the Models and Vocabulary pages, and the language menu. 1.4.0 also sets
 cloud speech and text polish to Off at every start.

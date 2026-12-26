@@ -75,6 +75,7 @@ pub extern service Host {
     fn bar_state(state: u32, title: [u8], tip: [u8]) = "mw_bar_state"
     fn panel_show(h: f64) = "mw_panel_show"
     fn panel_hide() = "mw_panel_hide"
+    fn panel_back() = "mw_panel_back"
     fn update_check() = "mw_update_check"
     /// 0 in previews, which have no feed.
     fn update_possible() -> u32 = "mw_update_possible"

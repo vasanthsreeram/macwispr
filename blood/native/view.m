@@ -255,6 +255,8 @@ static NSHashTable<MWPaintView *> *g_views;
         r.origin.y -= s.height / 2;
         r.size.height = s.height;
     }
+    // The text field's own lines are a little taller than the drawn ones, and it leaves out a last line that does not fit.
+    if (w.sort == UI_LABEL) r.size.height = MAX(r.size.height, ceil([((NSTextField *)v).cell cellSizeForBounds:NSMakeRect(0, 0, r.size.width, 1e6)].height));
     if (w.kind & UI_RIGHT && w.sort != UI_LABEL) r.origin.x -= r.size.width; // x is the right edge
     if (!NSEqualRects(v.frame, r)) v.frame = r;
 }
@@ -321,7 +323,10 @@ void mw_style_button(NSButton *b, NSString *title, NSString *name, uint32_t kind
         b.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSForegroundColorAttributeName: NSColor.linkColor, NSFontAttributeName: b.font}];
     } else if (kind & UI_RED) {
         b.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSForegroundColorAttributeName: kind & UI_DISABLED ? NSColor.disabledControlTextColor : NSColor.systemRedColor, NSFontAttributeName: b.font}];
+    } else if (kind & UI_STRONG && !(kind & UI_DISABLED)) {
+        b.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSForegroundColorAttributeName: NSColor.whiteColor, NSFontAttributeName: b.font}];
     } else if (![b.title isEqual:title]) b.title = title;
+    if (!(kind & (UI_SYMBOL | UI_LINK))) b.bezelColor = kind & UI_STRONG && !(kind & UI_DISABLED) ? NSColor.controlAccentColor : nil;
 }
 
 // ---- Called from Blood -----------------------------------------------------------------------

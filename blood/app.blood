@@ -13,7 +13,7 @@ namespace macwispr.app
     Paused { part: f64 }
     Loading
     Ready
-    /// The banner's words for it are in `App.problem`.
+    /// The banner's words for it are in `App.model_problem`.
     Broken
 }
 
@@ -49,6 +49,8 @@ pub struct App {
     pub settings: macwispr.settings.Settings
     pub model: Model = .Loading
     pub problem: Option<macwispr.notice.Notice> = .None
+    /// Why the speech model does not work; stays after the banner is gone.
+    pub model_problem: Option<macwispr.notice.Notice> = .None
     /// A dictation is being recorded or written.
     pub busy: bool = false
     pub microphone: bool = false

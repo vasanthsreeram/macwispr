@@ -95,6 +95,8 @@ pub const EDITOR: u32 = 16384
 /// The field takes the keyboard when it appears.
 pub const FOCUS: u32 = 32768
 pub const RIGHT: u32 = 65536
+/// The accent colour, for the main thing on a page, without taking Return.
+pub const STRONG: u32 = 131072
 
 /// What a page is drawn into.
 @derive(Copy)

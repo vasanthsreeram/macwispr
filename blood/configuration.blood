@@ -159,7 +159,7 @@ priv fn model(mut s: macwispr.form.Form, a: macwispr.app.App) needs { macwispr.p
         .Broken => { let _ = s.button(RETRY, "Try Again", right, line, 0) }
     }
     if part is .Some(x) { macwispr.ui.progress(s.x + 42.0, top + 42.0 + h, s.w - 52.0, x) }
-    if a.model == .Broken && a.problem is .Some(n) {
+    if a.model == .Broken && a.model_problem is .Some(n) {
         let text = "${n.title}. ${n.message}"
         let h = macwispr.ui.para_height(text, s.w - 160.0, 10.0, 0)
         let mid = s.row(22.0 + h)

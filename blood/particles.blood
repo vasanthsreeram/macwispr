@@ -7,6 +7,8 @@ pub extern service Sparks {
     fn available() -> u32 = "mw_sparks_available"
     /// Ink of `text` on a grid of one point, as x, y pairs from the top left of its line. Returns the pairs.
     fn ink(text: [u8], mut out: [f32]) -> u64 = "mw_sparks_ink"
+    /// Prepares the ink of words, one a line, in the background.
+    fn warm(words: [u8]) = "mw_sparks_warm"
     /// Dots on their way to the cursor, in screen points, inside the box `x`, `y`, `w`, `h`. `dark`: they leave a dark card.
     fn fly(dots: [f32], started: f64, seconds: f64, peak: f64, dark: u32, x: f64, y: f64, w: f64, h: f64) = "mw_sparks_fly"
     /// The same with whole words, one per line of `text`.
