@@ -25,6 +25,24 @@ enum UISnapshot {
         }
         render(OnboardingView(), state: state, size: CGSize(width: 440, height: 460), to: dir.appendingPathComponent("ui-onboarding.png"))
         render(MenuBarView().fixedSize(), state: state, size: CGSize(width: 300, height: 420), to: dir.appendingPathComponent("ui-menubar.png"))
+        let notices: [(String, UserNotice)] = [
+            ("heard", .nothingHeard), ("mic", .noAudio), ("paste", .needsAccessibility),
+            ("memory", .outOfMemory), ("almost", .gettingReady(status: "Downloading Cohere Nano (475 MB)… 42%")),
+            ("offline", .from("The Internet connection appears to be offline.", context: .setup)),
+            ("start", .from("speech runtime exited during load", context: .setup)),
+        ]
+        render(
+            VStack(spacing: 0) {
+                ForEach(notices, id: \.0) { NoticeView(notice: $0.1, onAction: { _ in }, onDismiss: {}) }
+            },
+            state: state, size: CGSize(width: 400, height: 960), to: dir.appendingPathComponent("ui-notices.png"))
+        let problem = state.modelProblem
+        state.modelProblem = notices.last?.1
+        render(MainWindowView(initialPane: .configuration), state: state, size: size, to: dir.appendingPathComponent("ui-configuration-problem.png"))
+        state.modelProblem = problem
+        state.backgroundModelDownload = 0.42
+        render(MainWindowView(initialPane: .configuration), state: state, size: size, to: dir.appendingPathComponent("ui-configuration-download.png"))
+        state.backgroundModelDownload = nil
         let hud = ListeningBannerBox()
         hud.model = ListeningBannerModel(
             phase: .listening, timerLabel: "0:07", liveTranscript: nil,

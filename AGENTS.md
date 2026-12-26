@@ -21,7 +21,8 @@ Running `wrangler pages deploy website` from the repo root omits the download fu
 download URLs then return HTML. Verify actual download bytes and MIME types after deploying.
 The `cf` CLI supports R2 uploads but requires Wrangler for this legacy Pages project.
 
-- **1.3.0+: one model, nothing to configure** — Moondream **Parakeet Redux** via the Photon
+- **1.4.0: two on-device models** — **Cohere Nano** (in process, nanoattention Metal kernels, macOS 15+, default for new installs) and Parakeet Redux. See [RELEASE_1.4.0.md](docs/context/RELEASE_1.4.0.md). Show errors only through `UserNotice`.
+- **1.3.0: one model, nothing to configure** — Moondream **Parakeet Redux** via the Photon
   runtime (Python sidecar, installed on first launch by the bundled `uv`). See
   [RELEASE_1.3.0.md](docs/context/RELEASE_1.3.0.md). Qwen / Parakeet v3 / cloud code paths
   remain in the source but are not reachable from the UI.

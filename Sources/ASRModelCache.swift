@@ -16,6 +16,7 @@ enum ASRModelCache {
         .parakeetInt4: 50_000_000,
         .parakeetInt8: 50_000_000,
         .parakeetRedux: 100_000_000,
+        .cohereNano: 400_000_000,
     ]
 
     /// Resolve the cache directory speech-swift would use for this model id.
@@ -31,8 +32,11 @@ enum ASRModelCache {
                 ? ReduxMLXSidecar.isReady(configuration: configuration)
                 : PhotonSidecar.isReady
         }
+        if size.engine == .cohereMetal { return CohereModelStore.isReady }
         guard let dir = directory(for: size.modelId) else { return false }
         switch size.engine {
+        case .cohereMetal:
+            return CohereModelStore.isReady
         case .qwenMLX:
             return qwenPackLooksComplete(at: dir, minWeight: minWeightBytes[size] ?? 700_000_000)
         case .parakeetCoreML:

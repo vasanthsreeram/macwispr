@@ -183,7 +183,7 @@ struct SettingsView: View {
             }
 
             Section {
-                if appState.reduxRuntimeConfiguration.runtime == .photon {
+                if appState.asrModelSize == .cohereNano || appState.reduxRuntimeConfiguration.runtime == .photon {
                     LabeledContent("Speech model") {
                         Button("Re-download") {
                             Task {
@@ -804,48 +804,20 @@ struct SettingsView: View {
         }
     }
 
-    /// The one on-device model and its status. Nothing to pick.
-    @ViewBuilder
+    /// The on-device models and their status.
     private var transcriptionSettings: some View {
-        Group {
-            Section {
-                HStack(alignment: .center, spacing: 12) {
-                    GlyphTile(systemImage: "waveform", size: 34)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ModelCatalog.shippedDisplayName)
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(speechStatusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Spacer()
-                    if appState.isModelLoading {
-                        ProgressView().controlSize(.small)
-                    } else if appState.isReadyToDictate {
-                        StatusDot(tone: .ready, text: "Ready")
-                    } else {
-                        Button(appState.modelLoadStatus.hasPrefix("Error") ? "Try Again" : "Set Up") {
-                            Task { await appState.loadModel() }
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-            } header: {
-                VStack(alignment: .leading, spacing: DS.Space.l) {
-                    PaneHeader(pane: .configuration, subtitle: "Speech model, shortcuts, microphone, and permissions.")
-                    Text("Speech model")
-                }
+        Section {
+            ModelPickerRows()
+        } header: {
+            VStack(alignment: .leading, spacing: DS.Space.l) {
+                PaneHeader(pane: .configuration, subtitle: "Speech model, shortcuts, microphone, and permissions.")
+                Text("Speech model")
             }
+        } footer: {
+            Text("Models run on this Mac. Your voice never leaves it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-    }
-
-    private var speechStatusText: String {
-        if appState.isModelLoading {
-            return appState.modelLoadStatus.isEmpty ? "Setting up…" : appState.modelLoadStatus
-        }
-        if appState.modelLoadStatus.hasPrefix("Error") { return appState.modelLoadStatus }
-        return "\(appState.reduxRuntimeConfiguration.runtime.displayName) · Runs on this Mac. Your voice never leaves it."
     }
 
     private func addVocabTerm() {
@@ -1186,7 +1158,7 @@ struct SettingsView: View {
                 }
 
                 VStack(spacing: 0) {
-                    aboutRow(icon: "lock.shield", title: "On-device", detail: "\(ModelCatalog.shippedDisplayName) by Moondream. Your voice never leaves this Mac.")
+                    aboutRow(icon: "lock.shield", title: "On-device", detail: "Speech recognition by \(appState.asrModelSize == .cohereNano ? "Cohere Transcribe 2 Nano, on nanoattention" : "Moondream Parakeet Redux"). Your voice never leaves this Mac.")
                     Divider().padding(.leading, 44)
                     aboutRow(icon: "keyboard", title: "Shortcut", detail: "Hold or toggle \(appState.dictationHotkey.displayString). Change it in Configuration.")
                 }

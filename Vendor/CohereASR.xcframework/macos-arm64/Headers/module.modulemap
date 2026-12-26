@@ -1,0 +1,7 @@
+module CohereASR {
+  header "cohere_asr.h"
+  link framework "Metal"
+  link framework "Accelerate"
+  link framework "Foundation"
+  export *
+}

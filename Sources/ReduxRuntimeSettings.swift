@@ -9,7 +9,9 @@ struct ReduxRuntimeSettings: View {
 
     var body: some View {
         Group {
-            if ReduxMLXSidecar.isAvailable || appState.reduxRuntimeConfiguration.runtime == .mlx {
+            if appState.asrModelSize != .parakeetRedux {
+                EmptyView()
+            } else if ReduxMLXSidecar.isAvailable || appState.reduxRuntimeConfiguration.runtime == .mlx {
                 Section("Experimental Redux MLX") {
                     experimentalRuntimeControls
                 }

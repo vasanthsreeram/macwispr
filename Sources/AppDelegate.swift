@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 exit(1)
             }
             for _ in 0..<120 {
-                if state.isModelLoaded || state.modelLoadStatus.hasPrefix("Error") { break }
+                if state.isModelLoaded || state.modelProblem != nil { break }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
             if state.isModelLoaded {

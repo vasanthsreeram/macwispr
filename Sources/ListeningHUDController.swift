@@ -43,9 +43,9 @@ final class ListeningHUDController {
         }
 
         switch state.dictationPhase {
-        case .listening, .transcribing, .success, .failed:
+        case .listening, .transcribing, .success:
             break
-        case .setup, .ready:
+        case .setup, .ready, .failed: // Problems have their own notice.
             hide()
             return
         }
