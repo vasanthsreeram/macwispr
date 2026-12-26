@@ -83,7 +83,7 @@ Actions → **Release** → **Run workflow** → enter an existing tag (e.g. `v1
 | Notarization timeout | Apple can be slow; re-run. Check `APPLE_APP_PASSWORD` is app-specific, not account password |
 | `sign_update not found` | Ensure `build-app.sh` completed (Sparkle artifact under `.build/artifacts`) |
 | `appcast already contains version` | Bump version number — don't re-release the same `sparkle:version` |
-| Cloudflare step skipped | Add `CLOUDFLARE_API_TOKEN` or deploy manually: `wrangler pages deploy website --project-name=fuckwisprflow` |
+| Cloudflare step skipped | Add `CLOUDFLARE_API_TOKEN` or deploy manually: `cd website-worker && ./deploy.sh` |
 
 ---
 

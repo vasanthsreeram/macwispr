@@ -79,7 +79,7 @@ export MACWISPR_VERSION=1.2.3   # bump for each release; ship from main only
 ./scripts/build-dmg.sh
 # Sparkle-sign the zip, update website/appcast.xml length + edSignature, then:
 ./scripts/release.sh v1.2.3
-wrangler pages deploy website --project-name=fuckwisprflow
+cd website-worker && ./deploy.sh
 ```
 
 Notary waits can take minutes to days (especially first-time / large apps). See [RELEASE_1.2.3.md](./RELEASE_1.2.3.md).
