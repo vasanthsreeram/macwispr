@@ -1,0 +1,113 @@
+/// What the pages know about the app, and what they can ask of it.
+namespace macwispr.app
+
+@derive(Copy, Eq, Show) pub enum Pane { Home, Appearance, Configuration, Sound, History, Meetings, About }
+
+/// The speech model.
+@derive(Eq) pub enum Model {
+    /// Not on this Mac. The download starts only when the user says so.
+    Missing
+    /// Part of the download, 0 to 1.
+    Fetching { part: f64 }
+    /// Stopped by the user; it continues from there.
+    Paused { part: f64 }
+    Loading
+    Ready
+    /// The banner's words for it are in `App.problem`.
+    Broken
+}
+
+/// Something only the app itself can do. It happens after the page's function returns.
+@derive(Copy, Eq) pub enum Want {
+    Open { pane: Pane }
+    /// The history file was changed by a page: read the numbers again.
+    HistoryChanged
+    /// Take the saved shortcuts into use.
+    Shortcuts
+    AskMicrophone
+    /// The user pressed a button to turn on Accessibility, or to repair the shortcut.
+    Repair
+    FetchModel
+    PauseModel
+    LoadModel
+    RefetchModel
+    ShowSetup
+    ShowPrivacy
+    CloseSheet
+    CheckUpdates
+    CopyLast
+    PasteLast
+    ToggleMeeting
+    Quit
+}
+
+pub struct Mic { pub uid: str, pub name: str }
+
+pub struct App {
+    pub settings: macwispr.settings.Settings
+    pub model: Model = .Loading
+    pub problem: Option<macwispr.notice.Notice> = .None
+    /// A dictation is being recorded or written.
+    pub busy: bool = false
+    pub microphone: bool = false
+    pub accessibility: bool = false
+    pub shortcut: bool = false
+    pub muted: bool = false
+    pub mics: Vec<Mic> = []
+    pub default_mic: str = "System Default"
+    pub version: str = ""
+    /// The folder with `history.json` and `Meetings`.
+    pub folder: str = ""
+    /// Counts up when a dictation was added, so that Home and History know they are out of date.
+    pub dictations: u64 = 0
+    pub last_text: str = ""
+    /// The page that records meetings sets these for the menu bar.
+    pub meeting: bool = false
+    pub meeting_time: str = ""
+    wants: Vec<Want> = []
+}
+
+pub fn new(move settings: macwispr.settings.Settings) -> App { App { settings: move settings } }
+
+pub fn App.want(mut a: App, w: Want) { a.wants.push(w) }
+
+pub fn App.take_wants(mut a: App) -> Vec<Want> { std.mem.take(mut a.wants) }
+
+pub fn App.history_path(a: App) -> str { "${a.folder}/history.json" }
+
+/// One status for the sidebar, Home and the menu bar panel. `true` is good.
+pub fn App.status(a: App) -> (bool, str) {
+    match a.model {
+        .Loading | .Fetching { .. } => return (false, "Setting up…")
+        .Missing | .Paused { .. } | .Broken => return (false, "Speech model not ready")
+        .Ready => {}
+    }
+    if !a.accessibility { return (false, "Needs Accessibility") }
+    if !a.shortcut { return (false, "Shortcut not active") }
+    (true, "Ready")
+}
+
+pub fn App.mic_name(a: App) -> str {
+    for m in a.mics { if m.uid == a.settings.mic { return m.name.clone() } }
+    "System Default"
+}
+
+/// The microphone menu: one line per item, and which one is chosen.
+pub fn App.mic_menu(a: App) -> (str, u32) {
+    let lines = "System Default"
+    let chosen: u32 = 0
+    if !a.mics.is_empty() { lines.push("\n-") }
+    for i in 0..a.mics.len() {
+        lines.push("\n")
+        lines.push(if a.mics[i].name.is_empty() { "Microphone" } else { a.mics[i].name })
+        if a.mics[i].uid == a.settings.mic { chosen = i.to_u32() + 2 }
+    }
+    (lines, chosen)
+}
+
+/// Saves what was picked in that menu. The recorder reads `inputDeviceUID` when a dictation starts.
+pub fn App.pick_mic(mut a: App, item: str) needs { macwispr.host.Host } {
+    let i = std.num.parse_u64(item) ?? 0
+    a.settings.mic = if i >= 2 && i - 2 < a.mics.len() { a.mics[i - 2].uid.clone() } else { "" }
+    macwispr.settings.save_text("inputDeviceUID", a.settings.mic)
+}

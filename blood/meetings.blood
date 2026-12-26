@@ -1,0 +1,35 @@
+/// Meetings: recording and reading them. A placeholder; the interface is in `ui.blood`.
+namespace macwispr.meetings
+
+pub struct Page {}
+
+pub fn new() -> Page { Page {} }
+
+pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
+
+pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
+    24.0 + macwispr.ui.header("person.2.wave.2.fill", "Meetings", "Not built yet.", x, 24.0) + 24.0
+}
+
+pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+
+pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+
+pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+
+pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
+
+pub fn tick(mut _p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } { false }
+
+// Besides the page: recording goes on while another page, or no window, is shown.
+
+/// "Record Meeting" and "Stop Meeting Recording" in the menu bar panel. Keep `a.meeting` and `a.meeting_time` up to date;
+/// while `a.meeting` is true, `tick` runs every second even when the page is not shown.
+pub fn toggle(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
+
+/// Events 40 to 59 are for the native code of meetings.
+pub fn on_event(mut _p: Page, mut _a: macwispr.app.App, _kind: u32, _value: f64, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+
+/// The app is about to quit: save what is being recorded.
+pub fn quitting(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}

@@ -1,0 +1,199 @@
+/// The panel under the menu bar icon, and what the icon shows.
+namespace macwispr.panel
+
+pub struct Panel {
+    pub open: bool = false
+    hover: u32 = 0
+    down: bool = false
+    week: macwispr.history.Stats = macwispr.history.Stats {}
+}
+
+pub const FIRST: u32 = 40
+pub const LAST: u32 = 69
+const FIX: u32 = 40
+const AGAIN: u32 = 41
+const COPY: u32 = 42
+const PASTE: u32 = 43
+const MIC: u32 = 44
+const MEETING: u32 = 45
+const DASHBOARD: u32 = 46
+const SETTINGS: u32 = 47
+const SETUP: u32 = 48
+const UPDATES: u32 = 49
+const QUIT: u32 = 50
+const W: f64 = 300.0
+
+/// The numbers of this week.
+pub fn read(mut p: Panel, a: macwispr.app.App) needs { macwispr.host.Host, std.sys.Fs } {
+    let file = try { std.sys.Fs.read_text(a.history_path())? } catch { _ => "" }
+    p.week = macwispr.history.week(macwispr.history.parse(file).view_of(), macwispr.host.Host.unix_time(), macwispr.host.Host.utc_offset())
+}
+
+pub fn show(mut p: Panel, a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    read(mut p, a)
+    p.open = true
+    p.hover = 0
+    let h = draw(p, a)
+    macwispr.host.Host.panel_show(h)
+    // Now that its view exists.
+    let _ = draw(p, a)
+}
+
+pub fn draw(p: Panel, a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
+    macwispr.ui.Ui.begin(macwispr.ui.PANEL)
+    macwispr.paint.Paint.fill(0.0, 0.0, W, 1200.0, 0.0, 0.0, macwispr.paint.WINDOW, 1.0)
+    let (good, word) = a.status()
+    let y: f64 = 12.0
+    let mid = y + 9.0
+    let _ = macwispr.ui.text_mid("MacWispr", 16.0, mid, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let right = W - 16.0
+    if good {
+        let keys = macwispr.settings.keys(a.settings.dictation)
+        right -= macwispr.ui.keycaps_width(keys, 10.0)
+        let _ = macwispr.ui.keycaps(keys, right, mid, 10.0, false)
+        right -= 8.0
+    }
+    let _ = macwispr.ui.dot(good, word, right - 13.0 - macwispr.ui.width(word, 12.0, macwispr.paint.MEDIUM), mid, false)
+    y += 28.0
+
+    if !a.shortcut || !a.accessibility {
+        macwispr.ui.symbol("keyboard.badge.ellipsis", 25.0, y + 9.0, 12.0, 0, macwispr.paint.ORANGE)
+        let why = if a.accessibility { "${macwispr.settings.spoken(a.settings.dictation)} is not active" } else { "Shortcut needs Accessibility" }
+        let _ = macwispr.ui.text_mid(why, 40.0, y + 9.0, 10.0, 0, macwispr.paint.SECONDARY)
+        button(FIX, "Fix", W - 16.0, y + 9.0, macwispr.ui.SMALL + macwispr.ui.RIGHT)
+        y += 28.0
+    }
+    if a.settings.sounds && a.muted {
+        macwispr.ui.symbol("speaker.slash.fill", 25.0, y + 7.0, 11.0, 0, macwispr.paint.ORANGE)
+        let _ = macwispr.ui.text_mid("Sound muted — unmute Mac to hear chimes", 40.0, y + 7.0, 10.0, 0, macwispr.paint.ORANGE)
+        y += 24.0
+    }
+    if a.problem is .Some(n) {
+        macwispr.ui.symbol(n.symbol, 25.0, y + 8.0, 13.0, 0, if n.problem { macwispr.paint.EMBER } else { macwispr.paint.SECONDARY })
+        let _ = macwispr.ui.text(n.title, 40.0, y, 12.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+        y += 16.0 + macwispr.ui.para(n.message, 40.0, y + 16.0, W - 56.0, 10.0, 0, macwispr.paint.SECONDARY) + 10.0
+    }
+    match a.model {
+        .Ready => {}
+        .Fetching { part } => {
+            let _ = macwispr.ui.text(percent("Downloading the speech model…", part), 16.0, y, 10.0, 0, macwispr.paint.PRIMARY)
+            macwispr.ui.progress(16.0, y + 18.0, W - 32.0, part)
+            macwispr.ui.text_center("One-time setup · stays on this Mac", W / 2.0, y + 30.0, 10.0, 0, macwispr.paint.TERTIARY)
+            y += 54.0
+        }
+        .Loading => { macwispr.ui.text_center("Getting the speech model ready…", W / 2.0, y, 10.0, 0, macwispr.paint.SECONDARY); y += 24.0 }
+        .Missing | .Paused { .. } | .Broken => {
+            macwispr.ui.text_center(if a.model == .Broken { "Speech model not ready" } else { "The speech model is not on this Mac yet" }, W / 2.0, y, 10.0, 0, macwispr.paint.SECONDARY)
+            let t = if a.model == .Broken { "Try Again" } else { "Set Up…" }
+            let w = macwispr.ui.Ui.button_width(std.bytes.of_str(t), macwispr.ui.SMALL)
+            button(AGAIN, t, (W - w) / 2.0, y + 28.0, macwispr.ui.SMALL)
+            y += 50.0
+        }
+    }
+    if p.week.words > 0 || p.week.count > 0 {
+        macwispr.ui.brand(12.0, y, W - 24.0, 59.0, 10.0)
+        macwispr.paint.Paint.fill(W / 2.0, y + 16.5, 1.0, 26.0, 0.0, 0.0, macwispr.paint.WHITE, 0.12)
+        stat(macwispr.history.spent(macwispr.history.saved_at(p.week, a.settings.wpm)), "saved this week", W / 4.0 + 6.0, y)
+        stat(macwispr.ui.count(p.week.words), "words", W * 0.75 - 6.0, y)
+        y += 69.0
+    }
+    if !a.last_text.is_empty() {
+        let _ = macwispr.ui.text("Last dictation", 16.0, y, 11.0, macwispr.paint.MEDIUM, macwispr.paint.TERTIARY)
+        let text = std.bytes.of_str(a.last_text)
+        let h = macwispr.paint.Paint.para_height(text, W - 32.0, 13.0, 0, 0.0, 4)
+        macwispr.paint.Paint.para(text, 16.0, y + 21.0, W - 32.0, 13.0, 0, macwispr.paint.PRIMARY, 1.0, 0.0, 4)
+        y += 21.0 + h + 8.0
+        let w = macwispr.ui.Ui.button_width(std.bytes.of_str("Copy"), macwispr.ui.SMALL)
+        button(COPY, "Copy", 16.0, y + 10.0, macwispr.ui.SMALL)
+        button(PASTE, "Paste again", 16.0 + w + 8.0, y + 10.0, macwispr.ui.SMALL)
+        y += 30.0
+    }
+
+    macwispr.ui.line(16.0, y, W - 32.0)
+    y += 5.0
+    macwispr.ui.symbol("mic", 33.0, y + 13.0, 13.0, 0, macwispr.paint.SECONDARY)
+    let _ = macwispr.ui.text_mid(short(a.mic_name(), 190.0), 50.0, y + 13.0, 13.0, 0, macwispr.paint.PRIMARY)
+    macwispr.ui.symbol("chevron.up.chevron.down", W - 29.0, y + 13.0, 10.0, 0, macwispr.paint.TERTIARY)
+    let (items, chosen) = a.mic_menu()
+    macwispr.ui.Ui.popup(MIC, 16.0, y, W - 32.0, 26.0, std.bytes.of_str(items), chosen, std.bytes.of_str("Microphone used for dictation"), macwispr.ui.CLEAR)
+    y += 30.0
+    rule(mut y)
+    row(p, MEETING, if a.meeting { "Stop Meeting Recording (${a.meeting_time})" } else { "Record Meeting" }, if a.meeting { "stop.circle.fill" } else { "record.circle" }, mut y)
+    rule(mut y)
+    row(p, DASHBOARD, "Open Dashboard", "chart.bar.fill", mut y)
+    row(p, SETTINGS, "Settings…", "gearshape", mut y)
+    if !good || !a.settings.set_up { row(p, SETUP, "Setup Checklist…", "checklist", mut y) }
+    row(p, UPDATES, "Check for Updates…", "arrow.triangle.2.circlepath", mut y)
+    rule(mut y)
+    row(p, QUIT, "Quit MacWispr", "power", mut y)
+    y += 8.0
+    macwispr.ui.Ui.end(macwispr.ui.PANEL, y)
+    y
+}
+
+/// "Downloading… 41%".
+pub fn percent(what: str, part: f64) -> str { "$what ${(part * 100.0).to_u64()}%" }
+
+/// Cuts a name that is too long for its place.
+priv fn short(s: str, most: f64) -> str needs { macwispr.paint.Paint } {
+    if macwispr.ui.width(s, 13.0, 0) <= most { return s.clone() }
+    let end: u64 = 0
+    while end < s.len() {
+        let next = end + std.text.decode_char(s, end).len
+        if macwispr.ui.width("${s[0..next]}…", 13.0, 0) > most { break }
+        end = next
+    }
+    "${s[0..end]}…"
+}
+
+priv fn button(id: u32, title: str, x: f64, mid: f64, kind: u32) needs { macwispr.ui.Ui } {
+    macwispr.ui.Ui.button(id, x, mid, 0.0, std.bytes.of_str(title), std.bytes.of_str(title), kind)
+}
+
+priv fn stat(value: str, label: str, center: f64, y: f64) needs { macwispr.paint.Paint } {
+    let big = macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED + macwispr.paint.TABULAR
+    macwispr.ui.text_center(value, center, y + 12.0, 17.0, big, macwispr.paint.WHITE)
+    let b = std.bytes.of_str(label)
+    macwispr.paint.Paint.text(b, center - macwispr.ui.width(label, 11.0, 0) / 2.0, y + 33.0, 11.0, 0, macwispr.paint.WHITE, 0.55)
+}
+
+priv fn rule(mut y: f64) needs { macwispr.paint.Paint } { macwispr.ui.line(16.0, y, W - 32.0); y += 5.0 }
+
+priv fn row(p: Panel, id: u32, title: str, icon: str, mut y: f64) needs { macwispr.paint.Paint } {
+    if p.hover == id { macwispr.paint.Paint.fill(16.0, y, W - 32.0, 26.0, 6.0, 6.0, macwispr.paint.PRIMARY, if p.down { 0.12 } else { 0.07 }) }
+    macwispr.ui.symbol(icon, 33.0, y + 13.0, 13.0, 0, macwispr.paint.SECONDARY)
+    let _ = macwispr.ui.text_mid(title, 50.0, y + 13.0, 13.0, 0, macwispr.paint.PRIMARY)
+    macwispr.paint.Paint.hit(id, 16.0, y, W - 32.0, 26.0, std.bytes.of_str(title))
+    y += 26.0
+    if id == MEETING || id == UPDATES || id == QUIT { y += 4.0 }
+}
+
+pub fn on_hover(mut p: Panel, a: macwispr.app.App, id: u32, what: str) needs { macwispr.ui.Screen } {
+    if what == "out" && p.hover != id { return }
+    p.hover = if what == "out" { 0 } else { id }
+    p.down = what == "down"
+    if p.open { let _ = draw(p, a) }
+}
+
+pub fn on_hit(mut p: Panel, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen } {
+    // The panel stays for copying, and while a meeting starts.
+    if id != COPY && id != MEETING { macwispr.host.Host.panel_hide(); p.open = false }
+    match id {
+        40 => a.want(.Repair)
+        41 => if a.model == .Broken { a.want(.LoadModel) } else { a.want(.ShowSetup) }
+        42 => a.want(.CopyLast)
+        43 => a.want(.PasteLast)
+        45 => a.want(.ToggleMeeting)
+        46 => a.want(.Open { pane: .Home })
+        47 => a.want(.Open { pane: .Configuration })
+        48 => a.want(.ShowSetup)
+        49 => a.want(.CheckUpdates)
+        50 => a.want(.Quit)
+        _ => {}
+    }
+}
+
+pub fn on_value(mut p: Panel, mut a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen } {
+    if id == MIC { a.pick_mic(value) }
+    if p.open { let _ = draw(p, a) }
+}

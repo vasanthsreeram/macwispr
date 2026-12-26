@@ -1,0 +1,137 @@
+/// The user's settings, with the names and values of 1.4, so an update changes nothing.
+/// They are read once and kept; `load` again when a dictation starts or the window opens.
+namespace macwispr.settings
+
+pub struct Settings {
+    /// "island", "classic", "mini" or "none".
+    pub window: str = "classic"
+    /// "clear" or "tinted".
+    pub glass: str = "clear"
+    pub live: bool = true
+    /// The text animation; `cursor` picks its style and has no place on the screen yet.
+    pub animate: bool = true
+    pub cursor: str = "calm"
+    pub toggle: bool = false
+    pub dictation: macwispr.dictation.Chord
+    pub cancel: macwispr.dictation.Chord
+    /// "Both" pastes; the others are written out.
+    pub insertion: str = "Both"
+    pub restore: bool = true
+    /// 1.4 does not save this one, so it is on again after every start.
+    pub capitalize: bool = true
+    pub wpm: f64 = 40.0
+    pub sounds: bool = true
+    pub volume: f64 = 0.45
+    pub start: str = "Tink"
+    pub stop: str = "Pop"
+    pub done: str = "Glass"
+    pub error: str = "Funk"
+    /// The microphone's id; empty follows macOS.
+    pub mic: str = ""
+    pub share_usage: bool = false
+    pub leaderboard: bool = false
+    pub captures: bool = false
+    pub set_up: bool = false
+}
+
+/// Option-Space. Previews leave that to the released app and take Shift-Option-Space.
+pub fn first_shortcut(released: bool) -> macwispr.dictation.Chord { macwispr.dictation.Chord { command: false, control: false, keyCode: 49, option: true, shift: !released } }
+
+pub fn first_cancel() -> macwispr.dictation.Chord { macwispr.dictation.Chord { command: false, control: false, keyCode: 53, option: false, shift: false } }
+
+priv fn get(name: str) -> Option<str> needs { macwispr.host.Host } {
+    let buffer = Vec.filled<u8>(1024, 0)
+    let n = macwispr.host.Host.setting(std.bytes.of_str(name), mut buffer)
+    if n < 0 { return .None }
+    .Some(std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? "")
+}
+
+priv fn number(name: str, fallback: f64) -> f64 needs { macwispr.host.Host } {
+    let .Some(saved) = get(name) else { return fallback }
+    std.num.parse_f64(saved) ?? fallback
+}
+
+priv fn on(name: str, fallback: bool) -> bool needs { macwispr.host.Host } { number(name, if fallback { 1.0 } else { 0.0 }) != 0.0 }
+
+priv fn chord(name: str, fallback: macwispr.dictation.Chord) -> macwispr.dictation.Chord needs { macwispr.host.Host } {
+    let .Some(json) = get(name) else { return fallback }
+    std.json.decode<macwispr.dictation.Chord>(json) ?? fallback
+}
+
+/// `capitalize` is the one that lives only as long as the app.
+pub fn load(capitalize: bool) -> Settings needs { macwispr.host.Host } {
+    let hidden = !on("listeningHUDEnabled", true)
+    Settings {
+        // Before 1.2 there was only a switch for the window.
+        window: get("recordingWindowStyle") ?? (if hidden { "none" } else { "classic" })
+        glass: get("liquidGlassStyle") ?? "clear"
+        live: on("livePartialsEnabled", true)
+        animate: on("particleTextEnabled", true)
+        cursor: get("cursorAnimation") ?? "calm"
+        toggle: (get("dictationMode") ?? "Hold") == "Toggle"
+        dictation: chord("dictationHotkey", first_shortcut(macwispr.host.Host.released() == 1))
+        cancel: chord("cancelHotkey", first_cancel())
+        insertion: get("insertionMode") ?? "Both"
+        restore: on("restoreClipboardAfterPaste", true)
+        capitalize: capitalize
+        wpm: std.f64.clamp(number("typingWPM", 40.0), 10.0, 200.0)
+        sounds: on("soundFeedbackEnabled", true)
+        volume: std.f64.clamp(number("feedbackSoundVolume", 0.45), 0.0, 1.0)
+        start: get("feedbackSoundStart") ?? "Tink"
+        stop: get("feedbackSoundStop") ?? "Pop"
+        done: get("feedbackSoundSuccess") ?? "Glass"
+        error: get("feedbackSoundFailure") ?? "Funk"
+        mic: get("inputDeviceUID") ?? ""
+        share_usage: on("telemetryOptIn", false)
+        leaderboard: on("leaderboardOptIn", false)
+        captures: on("devCaptureEnabled", false)
+        set_up: on("hasCompletedOnboarding", false)
+    }
+}
+
+pub fn save_text(name: str, value: str) needs { macwispr.host.Host } { macwispr.host.Host.save(std.bytes.of_str(name), 0, std.bytes.of_str(value)) }
+pub fn save_switch(name: str, on: bool) needs { macwispr.host.Host } { macwispr.host.Host.save(std.bytes.of_str(name), 1, std.bytes.of_str(if on { "1" } else { "0" })) }
+pub fn save_number(name: str, value: f64) needs { macwispr.host.Host } { macwispr.host.Host.save(std.bytes.of_str(name), 2, std.bytes.of_str("$value")) }
+pub fn save_chord(name: str, c: macwispr.dictation.Chord) needs { macwispr.host.Host } { macwispr.host.Host.save(std.bytes.of_str(name), 3, std.bytes.of_str(std.json.encode(c))) }
+
+/// The keycaps of a shortcut, such as "⌥" and "Space".
+pub fn keys(c: macwispr.dictation.Chord) -> Vec<str> needs { macwispr.host.Host, macwispr.ui.Ui } {
+    let out: Vec<str> = []
+    if c.control { out.push("⌃") }
+    if c.option { out.push("⌥") }
+    if c.shift { out.push("⇧") }
+    if c.command { out.push("⌘") }
+    out.push(key(c.keyCode))
+    out
+}
+
+/// "⌥ Space".
+pub fn spoken(c: macwispr.dictation.Chord) -> str needs { macwispr.host.Host, macwispr.ui.Ui } { std.text.join(keys(c), " ") }
+
+priv fn key(code: u64) -> str needs { macwispr.ui.Ui } {
+    let f: [u64; 12] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+    for i in 0..12u64 { if f[i] == code { return "F${i + 1}" } }
+    match code {
+        49 => "Space", 53 => "esc", 36 => "↩", 48 => "⇥", 51 => "⌫", 117 => "⌦", 123 => "←", 124 => "→", 126 => "↑", 125 => "↓"
+        _ => {
+            let buffer = Vec.filled<u8>(32, 0)
+            let n = macwispr.ui.Ui.key_name(code.to_u32(), mut buffer)
+            std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? "Key$code"
+        }
+    }
+}
+
+/// May this be the dictation shortcut everywhere? A bare letter would take typing away.
+pub fn safe(c: macwispr.dictation.Chord) -> bool {
+    let f: [u64; 20] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+    for k in f { if k == c.keyCode { return true } }
+    c.command || c.option || c.control || c.shift
+}
+
+test "a letter alone is no shortcut, a function key is" {
+    let c = first_cancel()
+    assert !safe(c)
+    c.keyCode = 122
+    assert safe(c)
+    assert safe(first_shortcut(true))
+}

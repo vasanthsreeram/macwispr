@@ -154,6 +154,7 @@ pub fn say(mut h: Hud, text: str, now: f64) needs { macwispr.paint.Paint } {
     for i in 0..incoming.len() {
         if i < old.len() && same(old[i].text, incoming[i]) {
             let w = Word { text: incoming[i].clone(), ..old[i].clone() }
+            if old[i].text != incoming[i] { w.w = 0.0 }
             // Still waiting for its turn when this update came: start now.
             if w.reveal_at > now { place += 1 }
             if w.reveal_at > now && h.arrive == .Fade14 { w.reveal_at = now; w.shown = macwispr.motion.still(0.0); macwispr.motion.go(mut w.shown, 1.0, FADE, now) }
@@ -226,7 +227,8 @@ priv fn flow(mut h: Hud) needs { macwispr.paint.Paint } {
     let x: f64 = 0.0
     let y: f64 = 0.0
     for i in 0..h.words.len() {
-        let w = pixel_up(macwispr.paint.Paint.text_width(std.bytes.of_str(h.words[i].text), 14.0, WORD))
+        // Only new words are measured.
+        let w = if h.words[i].w > 0.0 { h.words[i].w } else { pixel_up(macwispr.paint.Paint.text_width(std.bytes.of_str(h.words[i].text), 14.0, WORD)) }
         if x > 0.0 && x + w > LIVE_W - 28.0 { x = 0.0; y += h.line_h + 5.0 }
         h.words[i].w = w
         h.words[i].x = x
@@ -292,12 +294,12 @@ priv fn resize(mut h: Hud, now: f64) {
     if content_h(h) >= MAX_H { macwispr.motion.go(mut h.scroll, content_h(h) - MAX_H, .EaseOut { seconds: 0.28 }, now) }
 }
 
-/// The microphone level (0 to 1): a new bar 24 times a second, eased 30 times a second.
+/// The microphone level (0 to 1): a new bar 24 times a second, eased with every frame.
 pub fn hear(mut h: Hud, level: f64, now: f64) {
-    if now - h.eased < 1.0 / 31.0 { return }
-    h.eased = now
     if now - h.sampled >= 1.0 / 24.0 { h.sampled = now; sample(mut h, level) }
-    ease(mut h)
+    // 45 % of the way every 1/30 s, whatever the screen's rate is.
+    blend(mut h, 1.0 - std.f64.exp((h.eased - now) / 0.0558))
+    h.eased = now
 }
 
 /// Speech is about 0.01 to 0.3; the curve lifts quiet speech.
@@ -307,13 +309,17 @@ pub fn sample(mut h: Hud, level: f64) {
     h.goals[BARS - 1] = if loud <= 0.0 { 0.0 } else { unit(std.f64.exp(0.65 * std.f64.ln(loud))) }
 }
 
-pub fn ease(mut h: Hud) { for i in 0..BARS { h.bars[i] += (h.goals[i] - h.bars[i]) * 0.45 } }
+/// One step of 1/30 s, for comparing pictures with 1.4.
+pub fn ease(mut h: Hud) { blend(mut h, 0.45) }
+
+priv fn blend(mut h: Hud, part: f64) { for i in 0..BARS { h.bars[i] += (h.goals[i] - h.bars[i]) * part } }
 
 /// Something still moves; otherwise the next frame looks like this one.
 pub fn moving(h: Hud, now: f64) -> bool {
     if h.phase == .Listening { return true }
-    for w in h.words { if macwispr.motion.moving(w.shown, now) { return true } }
-    macwispr.motion.moving(h.width, now) || macwispr.motion.moving(h.height, now) || macwispr.motion.moving(h.scroll, now)
+    for w in h.words { if w.reveal_at > now || macwispr.motion.moving(w.shown, now) || macwispr.motion.moving(w.in_flow, now) { return true } }
+    for v in [h.width, h.height, h.scroll, h.corner, h.open, h.row, h.text_in, h.card, h.timer_out, h.mark] { if macwispr.motion.moving(v, now) { return true } }
+    false
 }
 
 /// Draws into a window `w` points wide; the island hangs from the middle of its top edge.

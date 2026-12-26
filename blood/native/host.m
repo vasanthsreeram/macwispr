@@ -24,7 +24,6 @@ static const NSUInteger kPartialWindow = 30 * kRate;
 @end
 
 static MWHost *g_host;
-static NSStatusItem *g_item;
 static NSMutableArray<NSDictionary *> *g_events; // guarded by itself
 static dispatch_queue_t g_engine_q;              // the C engine is not thread-safe
 static CohereAsrModel *g_model;                  // touched only on g_engine_q
@@ -78,10 +77,6 @@ int64_t mw_next_event(uint32_t *kind, double *value, uint8_t *out, uint64_t cap)
 }
 
 @implementation MWHost
-// Only offered while it is off.
-- (BOOL)validateMenuItem:(NSMenuItem *)item { item.hidden = item.action == @selector(open:) && AXIsProcessTrusted(); return YES; }
-- (void)open:(id)sender { post(EV_OPEN, @"", 0); }
-- (void)quit:(id)sender { post(EV_QUIT, @"", 0); }
 @end
 
 static OSStatus on_hotkey(EventHandlerCallRef next, EventRef event, void *ctx) {
@@ -93,7 +88,7 @@ static OSStatus on_hotkey(EventHandlerCallRef next, EventRef event, void *ctx) {
     return noErr;
 }
 
-extern void mw_update_start(NSMenu *menu);
+extern void mw_update_start(void);
 extern bool mw_find_caret(pid_t front, CGRect *out);
 extern void mw_caret_prepare(void);
 extern void mw_caret_undo(void);
@@ -112,13 +107,7 @@ void mw_start(void) {
     g_host = [MWHost new];
 
     [NSApp finishLaunching];
-    g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    NSMenu *menu = [NSMenu new];
-    [menu addItemWithTitle:@"Turn On Accessibility…" action:@selector(open:) keyEquivalent:@""].target = g_host;
-    [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"Quit MacWispr" action:@selector(quit:) keyEquivalent:@"q"].target = g_host;
-    mw_update_start(menu);
-    g_item.menu = menu;
+    mw_update_start();
 
     EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
     InstallEventHandler(GetEventDispatcherTarget(), on_hotkey, 2, types, NULL, NULL);
@@ -150,21 +139,6 @@ void mw_wait(double seconds) {
             [NSApp sendEvent:e];
         }
     }
-}
-
-// 0 idle, 1 recording, 2 writing.
-void mw_set_icon(uint32_t state) {
-    NSString *name = state == 1 ? @"mic.fill" : state == 2 ? @"ellipsis" : @"mic";
-    NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:@"MacWispr"];
-    image.template = state != 1;
-    g_item.button.image = image;
-    g_item.button.contentTintColor = state == 1 ? NSColor.systemRedColor : nil;
-}
-
-// Dock icon only while the window is open.
-void mw_set_dock(uint32_t visible) {
-    [NSApp setActivationPolicy:visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
-    if (visible) [NSApp activateIgnoringOtherApps:YES];
 }
 
 // One dictation of 3.7 s without a key press.

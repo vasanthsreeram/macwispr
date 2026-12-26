@@ -3,6 +3,9 @@
 ///   snapshot hud <times.txt> <out folder> <light|dark> <island|classic|mini>
 ///   snapshot notices <out.png> <light|dark>
 ///   snapshot film <out folder> <light|dark> <quiet|calm|glide>       one dictation into a text field, 60 pictures a second, in three layers
+///   snapshot page <pane> <out.png> <light|dark> <width> <height>     the window with a page; pane: home, appearance, ...
+///   snapshot panel <out.png> <light|dark>
+///     MACWISPR_DATA_DIR: folder with an invented history.json; MACWISPR_LOGO: docs/assets/logo.png
 namespace macwispr.snapshot
 
 const DRAFTS: [str; 4] = [
@@ -114,9 +117,52 @@ priv fn film(out: str, dark: u32, style: macwispr.particles.Style) needs { macwi
     }
 }
 
+/// An app that is set up and ready, with invented values.
+priv fn pretend() -> macwispr.app.App needs { std.sys.Env, macwispr.host.Host } {
+    let a = macwispr.app.new(macwispr.settings.load(true))
+    a.settings.dictation = macwispr.settings.first_shortcut(true)
+    a.model = .Ready
+    a.microphone = true
+    a.accessibility = true
+    a.shortcut = true
+    a.version = "2.0.0"
+    a.default_mic = "MacBook Air Microphone"
+    a.mics = [macwispr.app.Mic { uid: "one", name: "MacBook Air Microphone" }, macwispr.app.Mic { uid: "two", name: "Studio Display Microphone" }]
+    a.folder = std.sys.Env.var("MACWISPR_DATA_DIR") ?? "/nonexistent"
+    a.last_text = "Could you move the meeting to Thursday afternoon, and tell everyone the new room is upstairs?"
+    a
+}
+
+priv fn page(a: Vec<str>) needs { std.sys.Fs, std.sys.Env, macwispr.ui.Screen } {
+    let w = std.num.parse_f64(a[4]) ?? 720.0
+    let h = std.num.parse_f64(a[5]) ?? 640.0
+    macwispr.ui.Ui.shot_begin(w, h, if a[3] == "dark" { 1 } else { 0 })
+    let app = pretend()
+    let win = macwispr.window.new()
+    let pane: macwispr.app.Pane = .Home
+    for p in macwispr.window.ALL { if macwispr.window.title(p).lower() == a[1] { pane = p } }
+    win.open = true
+    macwispr.window.go(mut win, mut app, pane)
+    macwispr.window.draw(mut win, mut app)
+    let _ = macwispr.ui.Ui.shot(0, w, h, std.bytes.of_str(a[2]))
+}
+
+priv fn panel(a: Vec<str>) needs { std.sys.Fs, std.sys.Env, macwispr.ui.Screen } {
+    macwispr.ui.Ui.shot_begin(720.0, 640.0, if a[2] == "dark" { 1 } else { 0 })
+    let app = pretend()
+    let p = macwispr.panel.Panel {}
+    macwispr.panel.read(mut p, app)
+    let h = macwispr.panel.draw(p, app)
+    let _ = macwispr.ui.Ui.shot(macwispr.ui.PANEL, 300.0, h, std.bytes.of_str(a[1]))
+    let _ = macwispr.panel.draw(p, app)
+    let _ = macwispr.ui.Ui.shot(macwispr.ui.PANEL, 300.0, h, std.bytes.of_str(a[1]))
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let a = std.os.args()
-    provide { macwispr.hud.Drawing } {
+    provide { macwispr.hud.Drawing, macwispr.ui.Ui, macwispr.host.Host } {
+        if a.len() == 6 && a[0] == "page" { page(a); return 0 }
+        if a.len() == 3 && a[0] == "panel" { panel(a); return 0 }
         if a.len() == 5 && a[0] == "hud" { hud(a)?; return 0 }
         if a.len() == 3 && a[0] == "notices" {
             // As `ui-notices.png` from 1.4: seven banners in a column.

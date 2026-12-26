@@ -256,14 +256,19 @@ static NSString *own_requirement(void) {
 }
 @end
 
-// Adds "Check for Updates…" and looks once a day. Apps without a feed, such as previews, never update.
-void mw_update_start(NSMenu *menu) {
+// Looks once a day. Apps without a feed, such as previews, never update.
+void mw_update_start(void) {
     if (!plist(@"SUFeedURL") || !plist(@"SUPublicEDKey") || !plist(@"CFBundleVersion")) return;
     g_updater = [MWUpdater new];
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Check for Updates…" action:@selector(check:) keyEquivalent:@""];
-    item.target = g_updater;
-    [menu insertItem:item atIndex:0];
     [NSTimer scheduledTimerWithTimeInterval:3600 target:g_updater selector:@selector(tick:) userInfo:nil repeats:YES];
     [g_updater performSelector:@selector(tick:) withObject:nil afterDelay:30];
+}
+
+uint32_t mw_update_possible(void) { return g_updater != nil; }
+
+// The user asked; without a feed the download page opens, as in 1.4.
+void mw_update_check(void) {
+    if (g_updater) [g_updater check:NSApp];
+    else [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/vasanthsreeram/macwispr/releases/latest"]];
 }
 #endif
