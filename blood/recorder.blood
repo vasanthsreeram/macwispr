@@ -91,6 +91,10 @@ pub struct Recorder {
     pub folder: str
     /// Newest first.
     pub meetings: Vec<macwispr.meeting.Meta> = []
+    /// For each of them, whether its sound is still on the disk.
+    sound: Vec<bool> = []
+    /// Counts up whenever the list was read again.
+    pub changes: u64 = 0
     /// The meeting being recorded.
     pub current: Option<macwispr.meeting.Meta> = .None
     began: f64 = 0.0
@@ -142,7 +146,13 @@ pub fn reload(mut r: Recorder) needs { std.sys.Fs } {
         if read(r, e.name) is .Some(m) { all.push(m.clone()) }
     }
     all.sort_by { a, b => b.startedAt.cmp(a.startedAt) }
+    r.sound.clear()
+    for m in all {
+        let dir = path(r, m.id)
+        r.sound.push(there("$dir/mic.pcm") || there("$dir/system.pcm") || there("$dir/mic.m4a") || there("$dir/system.m4a"))
+    }
     r.meetings = move all
+    r.changes += 1
 }
 
 /// Call once at the start. Meetings that were being recorded or transcribed when the app went away keep their sound and are marked.
@@ -289,17 +299,17 @@ priv fn warn(mut r: Recorder, text: str, show: bool) needs { Local, std.sys.Fs }
 
 // ---- Transcribing -------------------------------------------------------------------------------------------
 
-/// Whether its sound is still on the disk and nothing is being done with it.
-pub fn can_retry(r: Recorder, m: macwispr.meeting.Meta) -> bool needs { std.sys.Fs } {
-    if m.state() == .Recording || m.state() == .Processing || r.waiting.contains(m.id) { return false }
-    let dir = path(r, m.id)
-    there("$dir/mic.pcm") || there("$dir/system.pcm") || there("$dir/mic.m4a") || there("$dir/system.m4a")
+/// Whether meeting `i` can be transcribed again: its sound is there and nothing is being done with it.
+pub fn can_retry(r: Recorder, i: u64) -> bool {
+    let m = r.meetings[i]
+    r.sound[i] && m.state() != .Recording && m.state() != .Processing && !busy(r, m.id)
 }
 
 pub fn retry(mut r: Recorder, id: str) needs { Sound, Local, std.sys.Fs } {
     let .Some(i) = find(r, id) else { return }
-    if busy(r, id) || !can_retry(r, r.meetings[i]) { return }
+    if !can_retry(r, i) { return }
     r.waiting.push(id.clone())
+    r.status = "Waiting…"
     next(mut r)
 }
 
