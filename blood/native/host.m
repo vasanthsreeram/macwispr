@@ -1,19 +1,20 @@
 // macOS services for the Blood app: menu bar item, global shortcut, microphone,
 // speech engine thread, clipboard and paste. No product logic lives here.
 //
-// Everything that happens is queued as an event; one byte on a pipe wakes the
-// Blood event loop, which then calls mw_next_event until it returns -1.
+// Everything that happens is queued as an event. The Blood loop sleeps in mw_wait and
+// then calls mw_next_event until it returns -1.
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
 #include "cohere_asr.h"
-#include <fcntl.h>
+#include "paint.h"
 #include <stdatomic.h>
 #include <unistd.h>
 
 enum {
     EV_KEY_DOWN = 1, EV_KEY_UP = 2, EV_CANCEL = 3, EV_OPEN = 4, EV_QUIT = 5,
-    EV_READY = 6, EV_LOAD_FAILED = 7, EV_PARTIAL = 8, EV_FINAL = 9, EV_FAILED = 10, EV_MIC_FAILED = 11,
+    EV_READY = 6, EV_LOAD_FAILED = 7, EV_PARTIAL = 8, EV_FINAL = 9, EV_FAILED = 10, EV_MIC_FAILED = 11, EV_FRAME = 12,
 };
 
 static const NSUInteger kRate = 16000;
@@ -24,11 +25,11 @@ static const NSUInteger kPartialWindow = 30 * kRate;
 
 static MWHost *g_host;
 static NSStatusItem *g_item;
-static int g_pipe[2] = {-1, -1};
 static NSMutableArray<NSDictionary *> *g_events; // guarded by itself
 static dispatch_queue_t g_engine_q;              // the C engine is not thread-safe
 static CohereAsrModel *g_model;                  // touched only on g_engine_q
 static EventHotKeyRef g_key, g_esc;
+static uint32_t g_esc_key = kVK_Escape, g_esc_modifiers;
 static AVAudioEngine *g_audio;
 static NSMutableData *g_pcm; // float samples, guarded by itself
 static _Atomic float g_level;
@@ -38,22 +39,26 @@ static NSString *g_model_dir;
 static _Atomic uint64_t g_used;  // counts uses of the model, for the idle timer
 static const int64_t kIdleSeconds = 60;
 
+// Tests: a WAV file (16 kHz mono) instead of the microphone. The app then takes no shortcut, plays
+// no sound, leaves the clipboard and other apps alone, and dictates once by itself.
+static NSString *fake_mic(void) { return NSProcessInfo.processInfo.environment[@"MACWISPR_FAKE_MIC"]; }
+
 static NSString *text_of(const uint8_t *p, uint64_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
 }
 
 static void post(uint32_t kind, NSString *text, double value) {
     @synchronized(g_events) {
+        if (kind == EV_FRAME && [g_events.lastObject[@"k"] unsignedIntValue] == EV_FRAME) return;
         [g_events addObject:@{@"k": @(kind), @"t": text ?: @"", @"v": @(value)}];
     }
-    char one = 1;
-    (void)!write(g_pipe[1], &one, 1);
+    // Wakes mw_wait, from any thread.
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+                                    windowNumber:0 context:nil subtype:1 data1:0 data2:0] atStart:NO];
 }
 
 // Pops one event. Returns the text length, or -1 when the queue is empty.
 int64_t mw_next_event(uint32_t *kind, double *value, uint8_t *out, uint64_t cap) {
-    char drain[64];
-    while (read(g_pipe[0], drain, sizeof drain) > 0) {}
     NSDictionary *e;
     @synchronized(g_events) {
         if (g_events.count == 0) return -1;
@@ -83,19 +88,17 @@ static OSStatus on_hotkey(EventHandlerCallRef next, EventRef event, void *ctx) {
     return noErr;
 }
 
-// Returns the wake pipe, or -1. Call on the main thread after the app has a window.
-int32_t mw_start(void) {
-    if (g_host) return g_pipe[0];
-    if (pipe(g_pipe) != 0) return -1;
-    for (int i = 0; i < 2; i++) {
-        fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
-        fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
-    }
+// Call once, on the main thread, before anything else.
+void mw_start(void) {
+    if (g_host) return;
+    [NSApplication sharedApplication];
+    NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
     g_events = [NSMutableArray new];
     g_pcm = [NSMutableData new];
     g_engine_q = dispatch_queue_create("macwispr.engine", DISPATCH_QUEUE_SERIAL);
     g_host = [MWHost new];
 
+    [NSApp finishLaunching];
     g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSMenu *menu = [NSMenu new];
     [menu addItemWithTitle:@"Open MacWispr" action:@selector(open:) keyEquivalent:@""].target = g_host;
@@ -105,14 +108,35 @@ int32_t mw_start(void) {
 
     EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
     InstallEventHandler(GetEventDispatcherTarget(), on_hotkey, 2, types, NULL, NULL);
-    // Shift-Option-Space: the Swift app has Option-Space, and macOS itself uses
-    // Control-Option-Space to switch the input source.
-    EventHotKeyID keyid = {'MWsp', 1};
-    if (RegisterEventHotKey(kVK_Space, shiftKey | optionKey, keyid, GetEventDispatcherTarget(), 0, &g_key) != noErr) g_key = NULL;
-    return g_pipe[0];
 }
 
-uint32_t mw_shortcut_ok(void) { return g_key != NULL; }
+// True for the released app; previews have their own settings, data and shortcut.
+uint32_t mw_released(void) { return [NSBundle.mainBundle.bundleIdentifier isEqual:@"com.vasanthsreeram.macwispr"]; }
+
+// The dictation shortcut, with Carbon's modifier bits. Returns 1 when macOS accepted it.
+uint32_t mw_shortcut(uint32_t key, uint32_t modifiers) {
+    if (g_key) { UnregisterEventHotKey(g_key); g_key = NULL; }
+    if (fake_mic()) return 1;
+    EventHotKeyID keyid = {'MWsp', 1};
+    if (RegisterEventHotKey(key, modifiers, keyid, GetEventDispatcherTarget(), 0, &g_key) != noErr) g_key = NULL;
+    return g_key != NULL;
+}
+
+// The shortcut that throws a recording away. Taken only while recording.
+void mw_cancel_shortcut(uint32_t key, uint32_t modifiers) { g_esc_key = key; g_esc_modifiers = modifiers; }
+
+// Handles the system's events until something is queued for Blood, or `seconds` have passed.
+void mw_wait(double seconds) {
+    NSDate *until = seconds < 0 ? NSDate.distantFuture : [NSDate dateWithTimeIntervalSinceNow:seconds];
+    for (;;) {
+        @autoreleasepool {
+            @synchronized(g_events) { if (g_events.count) return; }
+            NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (!e) return;
+            [NSApp sendEvent:e];
+        }
+    }
+}
 
 // 0 idle, 1 recording, 2 writing.
 void mw_set_icon(uint32_t state) {
@@ -127,6 +151,13 @@ void mw_set_icon(uint32_t state) {
 void mw_set_dock(uint32_t visible) {
     [NSApp setActivationPolicy:visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
     if (visible) [NSApp activateIgnoringOtherApps:YES];
+}
+
+// One dictation of 3.5 s without a key press.
+static void rehearse(void) {
+    post(EV_KEY_DOWN, @"", 0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ post(EV_KEY_UP, @"", 0); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ post(EV_QUIT, @"", 0); });
 }
 
 // ---- Engine -----------------------------------------------------------------
@@ -166,6 +197,7 @@ void mw_load(const uint8_t *dir, uint64_t n) {
         if (!open_model()) { post(EV_LOAD_FAILED, @(cohere_asr_last_error()), 0); return; }
         post(EV_READY, @(cohere_asr_backend_name(g_model)), (CFAbsoluteTimeGetCurrent() - t) * 1000);
         free_when_idle();
+        if (fake_mic()) dispatch_async(dispatch_get_main_queue(), ^{ rehearse(); });
     });
 }
 
@@ -198,8 +230,12 @@ static void transcribe(NSData *pcm, uint32_t kind, uint64_t take) {
 
 // ---- Microphone -------------------------------------------------------------
 
-// Tests: a WAV file (16 kHz mono) instead of the microphone, and no clipboard writes.
-static NSString *fake_mic(void) { return NSProcessInfo.processInfo.environment[@"MACWISPR_FAKE_MIC"]; }
+static void hear(const float *x, AVAudioFrameCount n) {
+    float sum = 0;
+    for (AVAudioFrameCount i = 0; i < n; i++) sum += x[i] * x[i];
+    atomic_store(&g_level, sqrtf(sum / n));
+    @synchronized(g_pcm) { [g_pcm appendBytes:x length:n * sizeof(float)]; }
+}
 
 static bool open_fake_mic(void) {
     NSError *error = nil;
@@ -207,9 +243,14 @@ static bool open_fake_mic(void) {
     if (!file || file.processingFormat.sampleRate != kRate) return false;
     AVAudioPCMBuffer *all = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:(AVAudioFrameCount)file.length];
     if (![file readIntoBuffer:all error:&error]) return false;
-    @synchronized(g_pcm) { [g_pcm appendBytes:all.floatChannelData[0] length:all.frameLength * sizeof(float)]; }
-    atomic_store(&g_level, 0.06f);
     g_audio = [AVAudioEngine new];
+    __block AVAudioFrameCount at = 0;
+    [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *t) {
+        AVAudioFrameCount n = MIN(kRate / 50, all.frameLength - at);
+        if (!g_audio || n == 0) { [t invalidate]; return; }
+        hear(all.floatChannelData[0] + at, n);
+        at += n;
+    }];
     return true;
 }
 
@@ -234,11 +275,7 @@ static bool open_mic(void) {
             return buffer;
         }];
         if (error || out.frameLength == 0) return;
-        const float *x = out.floatChannelData[0];
-        float sum = 0;
-        for (AVAudioFrameCount i = 0; i < out.frameLength; i++) sum += x[i] * x[i];
-        atomic_store(&g_level, sqrtf(sum / out.frameLength));
-        @synchronized(g_pcm) { [g_pcm appendBytes:x length:out.frameLength * sizeof(float)]; }
+        hear(out.floatChannelData[0], out.frameLength);
     }];
     NSError *error = nil;
     return [g_audio startAndReturnError:&error];
@@ -264,7 +301,7 @@ void mw_record_start(void) {
     if (!open_mic()) { close_mic(); post(EV_MIC_FAILED, @"unavailable", 0); return; }
     // Escape cancels, and only while recording.
     EventHotKeyID escid = {'MWsp', 2};
-    RegisterEventHotKey(kVK_Escape, 0, escid, GetEventDispatcherTarget(), 0, &g_esc);
+    if (!fake_mic()) RegisterEventHotKey(g_esc_key, g_esc_modifiers, escid, GetEventDispatcherTarget(), 0, &g_esc);
 }
 
 void mw_record_cancel(void) {
@@ -296,9 +333,46 @@ double mw_level(void) { return atomic_load(&g_level); }
 
 // ---- Clipboard and permissions ------------------------------------------------
 
-void mw_copy(const uint8_t *text, uint64_t n) {
-    [NSPasteboard.generalPasteboard clearContents];
-    [NSPasteboard.generalPasteboard setString:text_of(text, n) forType:NSPasteboardTypeString];
+enum { CLIP_TRANSIENT = 1, CLIP_CONCEALED = 2, CLIP_RESTORE = 4 };
+static NSArray<NSPasteboardItem *> *g_clipboard; // the user's, while a transcript borrows it
+static NSInteger g_clipboard_count;
+
+static NSArray<NSPasteboardItem *> *copy_clipboard(NSPasteboard *board) {
+    NSMutableArray *all = [NSMutableArray new];
+    for (NSPasteboardItem *item in board.pasteboardItems) {
+        NSPasteboardItem *copy = [NSPasteboardItem new];
+        for (NSPasteboardType type in item.types) {
+            NSData *data = [item dataForType:type];
+            if (data) [copy setData:data forType:type];
+        }
+        [all addObject:copy];
+    }
+    return all;
+}
+
+// Puts text on the clipboard. With CLIP_RESTORE the user's own contents come back after 0.8 s,
+// unless something else was copied by then.
+void mw_copy(const uint8_t *text, uint64_t n, uint32_t flags) {
+    if (fake_mic()) return;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    if (!(flags & CLIP_RESTORE)) g_clipboard = nil;
+    else if (!g_clipboard || board.changeCount != g_clipboard_count) g_clipboard = copy_clipboard(board);
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    [item setString:text_of(text, n) forType:NSPasteboardTypeString];
+    if (flags & CLIP_TRANSIENT) [item setData:NSData.data forType:@"org.nspasteboard.TransientType"];
+    if (flags & CLIP_CONCEALED) [item setData:NSData.data forType:@"org.nspasteboard.ConcealedType"];
+    [board clearContents];
+    [board writeObjects:@[item]];
+    NSInteger count = g_clipboard_count = board.changeCount;
+    if (!(flags & CLIP_RESTORE)) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (!g_clipboard || count != g_clipboard_count) return;
+        if (board.changeCount == count) {
+            [board clearContents];
+            if (g_clipboard.count) [board writeObjects:g_clipboard];
+        }
+        g_clipboard = nil;
+    });
 }
 
 // The key that types "v" with Command held, so Dvorak pastes too.
@@ -319,12 +393,15 @@ static CGKeyCode paste_key(void) {
     return found;
 }
 
-// 0 pasted, 1 copied because Accessibility is off, 2 copied because a password field is active.
-uint32_t mw_paste(const uint8_t *text, uint64_t n) {
+// Bit 0: MacWispr may press keys in other apps. Bit 1: a password field is active.
+uint32_t mw_typing(void) {
     if (fake_mic()) return 1;
-    mw_copy(text, n);
-    if (!AXIsProcessTrusted()) return 1;
-    if (IsSecureEventInputEnabled()) return 2;
+    return (AXIsProcessTrusted() || CGPreflightPostEventAccess() ? 1 : 0) | (IsSecureEventInputEnabled() ? 2 : 0);
+}
+
+// Command-V.
+void mw_paste(void) {
+    if (fake_mic()) return;
     CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
     CGKeyCode key = paste_key();
     for (int down = 1; down >= 0; down--) {
@@ -333,8 +410,62 @@ uint32_t mw_paste(const uint8_t *text, uint64_t n) {
         CGEventPost(kCGHIDEventTap, e);
         CFRelease(e);
     }
-    CFRelease(source);
-    return 0;
+    if (source) CFRelease(source);
+}
+
+// Types the text one character at a time, away from the main thread.
+void mw_type(const uint8_t *text, uint64_t n) {
+    static dispatch_queue_t queue;
+    if (!queue) queue = dispatch_queue_create("macwispr.type", DISPATCH_QUEUE_SERIAL);
+    NSString *s = text_of(text, n);
+    if (fake_mic()) return;
+    dispatch_async(queue, ^{
+        CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
+        [s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByComposedCharacterSequences
+                           usingBlock:^(NSString *sign, NSRange r, NSRange around, BOOL *stop) {
+            UniChar c[16];
+            NSUInteger k = MIN(sign.length, 16);
+            [sign getCharacters:c range:NSMakeRange(0, k)];
+            for (int down = 1; down >= 0; down--) {
+                CGEventRef e = CGEventCreateKeyboardEvent(source, 0, down);
+                if (down) CGEventKeyboardSetUnicodeString(e, k, c);
+                CGEventPost(kCGHIDEventTap, e);
+                CFRelease(e);
+            }
+            usleep(5000);
+        }];
+        if (source) CFRelease(source);
+    });
+}
+
+// One of the sounds that come with macOS.
+void mw_sound(const uint8_t *name, uint64_t n, double volume) {
+    if (fake_mic() || volume < 0.001) return;
+    NSSound *sound = [NSSound soundNamed:text_of(name, n)];
+    if (!sound) return;
+    if (sound.playing) [sound stop];
+    sound.volume = volume;
+    [sound play];
+}
+
+// Replaces a file in one step, so a crash leaves the old or the new one. Returns 0 when it is written.
+int32_t mw_write(const uint8_t *path, uint64_t n, const uint8_t *data, uint64_t size) {
+    NSData *d = [NSData dataWithBytesNoCopy:(void *)data length:size freeWhenDone:NO];
+    return [d writeToFile:text_of(path, n) options:NSDataWritingAtomic error:nil] ? 0 : 1;
+}
+
+// Moves a damaged file aside, next to itself. Returns 0 when it is safe there.
+int32_t mw_set_aside(const uint8_t *path, uint64_t n) {
+    NSString *from = text_of(path, n);
+    NSString *to = [NSString stringWithFormat:@"%@.corrupt-%@.json", from.stringByDeletingPathExtension, NSUUID.UUID.UUIDString];
+    return [NSFileManager.defaultManager moveItemAtPath:from toPath:to error:nil] ? 0 : 1;
+}
+
+int64_t mw_uuid(uint8_t *out, uint64_t cap) {
+    const char *s = NSUUID.UUID.UUIDString.UTF8String;
+    size_t n = MIN(strlen(s), cap);
+    memcpy(out, s, n);
+    return (int64_t)n;
 }
 
 // Bit 0: microphone allowed. Bit 1: Accessibility allowed.
@@ -355,16 +486,123 @@ void mw_ask_accessibility(void) {
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
 }
 
-// Bottom centre of the screen with the pointer, for a window of w x h points.
-void mw_hud_origin(double w, double h, double *x, double *y) {
-    NSPoint mouse = NSEvent.mouseLocation;
-    NSScreen *screen = NSScreen.mainScreen;
-    for (NSScreen *s in NSScreen.screens) if (NSPointInRect(mouse, s.frame)) screen = s;
-    NSRect f = screen.visibleFrame;
-    *x = NSMidX(f) - w / 2;
-    *y = NSMinY(f) + 24;
+// ---- Recording window ---------------------------------------------------------------
+
+@interface MWPaintView : NSView
+@property uint32_t surface;
+@end
+@implementation MWPaintView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty { mw_paint_replay(self.surface); }
+@end
+
+// AppKit moves windows out from under the menu bar; this one belongs there.
+@interface MWPanel : NSPanel
+@end
+@implementation MWPanel
+- (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { return rect; }
+@end
+
+static MWPanel *g_panel;
+static MWPaintView *g_view;
+static NSVisualEffectView *g_glass;
+static CADisplayLink *g_link;
+
+@interface MWHost (Frames)
+- (void)frame:(CADisplayLink *)link;
+@end
+@implementation MWHost (Frames)
+- (void)frame:(CADisplayLink *)link { post(EV_FRAME, @"", 0); }
+@end
+
+// The notch of the main screen, or a zero width and the height of its menu bar.
+void mw_notch(double *w, double *h) {
+    NSScreen *s = NSScreen.mainScreen;
+    if (s.safeAreaInsets.top > 0 && s.auxiliaryTopLeftArea.size.width > 0) {
+        *w = NSMinX(s.auxiliaryTopRightArea) - NSMaxX(s.auxiliaryTopLeftArea);
+        *h = s.safeAreaInsets.top;
+    } else {
+        *w = 0;
+        *h = MAX(24, NSMaxY(s.frame) - NSMaxY(s.visibleFrame));
+    }
 }
 
+// Shows the recording window, or moves it. The island covers the notch; a card hangs under the menu bar.
+void mw_hud_show(double w, double h, uint32_t island, double radius) {
+    NSScreen *screen = NSScreen.mainScreen;
+    if (!g_panel) {
+        g_panel = [[MWPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                               backing:NSBackingStoreBuffered defer:NO];
+        g_panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+        g_panel.opaque = NO;
+        g_panel.backgroundColor = NSColor.clearColor;
+        g_panel.hidesOnDeactivate = NO;
+        g_panel.releasedWhenClosed = NO;
+        g_panel.ignoresMouseEvents = YES;
+        NSView *root = [NSView new];
+        g_glass = [NSVisualEffectView new];
+        g_glass.state = NSVisualEffectStateActive;
+        g_glass.material = NSVisualEffectMaterialPopover;
+        g_glass.wantsLayer = YES;
+        g_glass.layer.cornerCurve = kCACornerCurveContinuous;
+        g_glass.layer.masksToBounds = YES;
+        g_view = [MWPaintView new];
+        for (NSView *v in @[g_glass, g_view]) {
+            v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [root addSubview:v];
+        }
+        g_panel.contentView = root;
+        mw_paint_live = true;
+    }
+    g_panel.level = island ? NSMainMenuWindowLevel + 2 : NSFloatingWindowLevel;
+    g_panel.hasShadow = !island;
+    g_panel.appearance = island ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil;
+    g_glass.hidden = island;
+    g_glass.layer.cornerRadius = radius;
+    NSRect visible = screen.visibleFrame, all = screen.frame;
+    NSRect to = island ? NSMakeRect(round(NSMidX(all) - w / 2), NSMaxY(all) - h, w, h) : NSMakeRect(NSMidX(visible) - w / 2, NSMaxY(visible) - h - 10, w, h);
+    if (!NSEqualRects(g_panel.frame, to)) [g_panel setFrame:to display:NO];
+    if (!g_panel.visible) [g_panel orderFrontRegardless];
+    g_view.needsDisplay = YES;
+    // Tests: what the window shows, ten times a second.
+    static double shot;
+    static int shots;
+    NSString *dir = fake_mic() ? NSProcessInfo.processInfo.environment[@"MACWISPR_SHOTS"] : nil;
+    if (dir && CACurrentMediaTime() - shot > 0.1) {
+        shot = CACurrentMediaTime();
+        const char *path = [dir stringByAppendingFormat:@"/%03d.png", shots++].UTF8String;
+        mw_paint_live = false;
+        mw_paint_png(0, w, h, 2, island, (const uint8_t *)path, strlen(path));
+        mw_paint_live = true;
+    }
+}
+
+void mw_hud_hide(void) { [g_panel orderOut:nil]; }
+
+// While on, every refresh of the screen queues a frame event.
+void mw_frames(uint32_t on) {
+    if (on && !g_link && g_panel) {
+        g_link = [g_panel displayLinkWithTarget:g_host selector:@selector(frame:)];
+        [g_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    } else if (!on && g_link) {
+        [g_link invalidate];
+        g_link = nil;
+    }
+}
+
+// A saved setting of this app, as text. Returns its length, or -1 when it was never set.
+int64_t mw_setting(const uint8_t *name, uint64_t n, uint8_t *out, uint64_t cap) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:text_of(name, n)];
+    // Shortcuts are saved as JSON data.
+    if ([value isKindOfClass:NSData.class]) value = [[NSString alloc] initWithData:value encoding:NSUTF8StringEncoding];
+    if (![value isKindOfClass:NSString.class] && ![value isKindOfClass:NSNumber.class]) return -1;
+    NSString *s = [value description];
+    NSUInteger used = 0;
+    [s getBytes:out maxLength:cap usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, s.length) remainingRange:NULL];
+    return (int64_t)used;
+}
+
+double mw_clock(void) { return CACurrentMediaTime(); }
 double mw_unix_time(void) { return NSDate.date.timeIntervalSince1970; }
 
 // Seconds east of UTC, so that days start at local midnight.

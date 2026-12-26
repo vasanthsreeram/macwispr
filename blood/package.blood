@@ -1,13 +1,8 @@
-/// MacWispr in Blood: hold a shortcut, speak, and the words are pasted.
-/// `native/host.m` holds only what macOS offers through Objective-C.
+/// MacWispr in Blood: hold a shortcut, speak, and the words are typed.
+/// `native/` holds only what macOS offers through Objective-C, and the speech engine.
 Package {
     name: "macwispr"
     entry: "macwispr.main"
-    deps: [
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
-        Dep { name: "ui.tokens", source: .Blood }
-    ]
     ffi: Ffi {
         symbols: ["mw_*"]
         macos: Link {
@@ -16,7 +11,7 @@ Package {
             c_flags: ["-fobjc-arc", "-std=c23"]
             libs: ["cohere"]
             ld_flags: ["-Lnative/engine"]
-            frameworks: ["AppKit", "AVFoundation", "ApplicationServices", "Carbon", "Metal", "Accelerate", "Foundation"]
+            frameworks: ["AppKit", "AVFoundation", "ApplicationServices", "Carbon", "Metal", "Accelerate", "Foundation", "QuartzCore"]
         }
     }
 }

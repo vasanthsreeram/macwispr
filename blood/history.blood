@@ -7,9 +7,16 @@ const DAY: f64 = 86400.0
 /// Older entries stay in the file; the window shows the newest ones.
 pub const SHOWN: u64 = 50
 
-/// One finished dictation. `at` is Unix seconds, `seconds` the length of the recording.
+/// One finished dictation, with the names and order MacWispr 1.4 writes to `history.json`.
 @derive(std.Json, Eq, Show)
-pub struct Entry { pub at: f64, pub seconds: f64, pub text: str }
+pub struct Entry {
+    pub duration: f64
+    pub id: str
+    pub text: str
+    /// UTC, such as 2026-12-26T14:05:09Z.
+    pub timestamp: str
+    pub wordCount: u64
+}
 
 pub struct Stats { pub words: u64 = 0, pub seconds: f64 = 0.0, pub count: u64 = 0 }
 
@@ -31,9 +38,9 @@ pub fn week(entries: [Entry], now: f64, utc_offset: f64) -> Stats {
     let from = (today - 6.0) * DAY - utc_offset
     let s = Stats {}
     for e in entries {
-        if e.at >= from {
-            s.words += words(e.text)
-            s.seconds += e.seconds
+        if unix(e.timestamp) >= from {
+            s.words += if e.wordCount > 0 { e.wordCount } else { words(e.text) }
+            s.seconds += e.duration
             s.count += 1
         }
     }
@@ -63,14 +70,105 @@ pub fn ago(at: f64, now: f64) -> str {
     "${t / 86400} d ago"
 }
 
-/// One JSON object per line. A damaged line is skipped, so one bad write never hides the rest.
+/// 1.4 keeps this many, newest first.
+const MOST: u64 = 2000
+
+/// Where the elements of a JSON array of objects begin and end. Fails when the text is not such an array.
+priv fn elements(file: str) -> Vec<(u64, u64)> fails { std.Malformed } {
+    let out: Vec<(u64, u64)> = []
+    let b = std.bytes.of_str(file)
+    let depth: u64 = 0
+    let start: u64 = 0
+    let quoted = false
+    let escaped = false
+    let opened = false
+    let closed = false
+    for i in 0..b.len() {
+        let c = b[i]
+        if quoted {
+            if escaped { escaped = false } else { if c == 92 { escaped = true } else { if c == 34 { quoted = false } } }
+            continue
+        }
+        if c == 32 || c == 9 || c == 10 || c == 13 { continue }
+        if closed || (!opened && c != 91) { fail std.Malformed { at: i } }
+        if c == 34 { if depth < 2 { fail std.Malformed { at: i } }; quoted = true; continue }
+        if c == 91 || c == 123 {
+            if depth == 1 { if c != 123 { fail std.Malformed { at: i } }; start = i }
+            opened = true
+            depth += 1
+            continue
+        }
+        if c == 93 || c == 125 {
+            depth -= 1
+            if depth == 1 { out.push((start, i + 1)) }
+            if depth == 0 { closed = true }
+            continue
+        }
+        // Between entries only commas belong.
+        if depth < 2 && c != 44 { fail std.Malformed { at: i } }
+    }
+    if !closed { fail std.Malformed { at: b.len() } }
+    out
+}
+
+/// The file with `e` in front. Every other entry keeps its exact bytes, also one this version cannot read.
+pub fn insert(file: str, e: Entry) -> str fails { std.Malformed } {
+    let added = std.json.encode(e)
+    if file.trim().is_empty() { return "[$added]" }
+    let all = elements(file)?
+    if all.is_empty() { return "[$added]" }
+    let last = if all.len() < MOST { all.len() } else { MOST - 1 }
+    "[$added,${file[all[0].0..all[last - 1].1]}]"
+}
+
+/// The entries that can be read; a damaged one never hides the others.
 pub fn parse(file: str) -> Vec<Entry> {
     let out: Vec<Entry> = []
-    for line in file.lines() {
-        if line.trim().is_empty() { continue }
-        if (try std.json.decode<Entry>(line)) is .Ok(e) { out.push(move e) }
+    let all = elements(file) ?? []
+    for at in all {
+        if (try std.json.decode<Entry>(file[at.0..at.1])) is .Ok(e) { out.push(move e) }
     }
     out
+}
+
+/// "2026-12-26T14:05:09Z" for Unix seconds.
+pub fn stamp(at: f64) -> str {
+    let t = if at > 0.0 { at.to_u64() } else { 0 }
+    // Days to a date, counting years from March so that leap days come last.
+    let z = t / 86400 + 719468
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    "$year-${two(month)}-${two(doy - (153 * mp + 2) / 5 + 1)}T${two(t % 86400 / 3600)}:${two(t % 3600 / 60)}:${two(t % 60)}Z"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Unix seconds for such a time; 0 when it is not one.
+pub fn unix(stamp: str) -> f64 {
+    if stamp.len() < 19 { return 0.0 }
+    let y0 = number(stamp, 0, 4)
+    let m = number(stamp, 5, 7)
+    let d = number(stamp, 8, 10)
+    if y0 == 0 || m == 0 || d == 0 { return 0.0 }
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = y / 400
+    let yoe = y % 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + d - 1
+    let days = era * 146097 + doe
+    if days < 719468 { return 0.0 }
+    ((days - 719468) * 86400 + number(stamp, 11, 13) * 3600 + number(stamp, 14, 16) * 60 + number(stamp, 17, 19)).to_f64()
+}
+
+priv fn number(s: str, from: u64, to: u64) -> u64 { std.num.parse_u64(s[from..to]) ?? 0 }
+
+priv fn sample(id: str, at: f64, seconds: f64, text: str) -> Entry {
+    Entry { duration: seconds, id: id.clone(), text: text.clone(), timestamp: stamp(at), wordCount: words(text) }
 }
 
 test "words ignore repeated spaces and line breaks" {
@@ -80,9 +178,9 @@ test "words ignore repeated spaces and line breaks" {
 
 test "the week is seven local days" {
     let entries: Vec<Entry> = [
-        Entry { at: 0.0, seconds: 1.0, text: "too old" },
-        Entry { at: DAY * 4.0 + 1.0, seconds: 2.0, text: "first day counts" },
-        Entry { at: DAY * 10.0 + 5.0, seconds: 3.0, text: "today" },
+        sample("x", 0.0, 1.0, "too old"),
+        sample("x", DAY * 4.0 + 1.0, 2.0, "first day counts"),
+        sample("x", DAY * 10.0 + 5.0, 3.0, "today"),
     ]
     let s = week(entries, DAY * 10.0 + 60.0, 0.0)
     assert s.count == 2
@@ -102,9 +200,40 @@ test "durations and ages read naturally" {
     assert ago(0.0, 7200.0) == "2 h ago"
 }
 
-test "a damaged line does not hide the others" {
-    let good = std.json.encode(Entry { at: 1.0, seconds: 2.0, text: "say \"hi\"" })
-    let all = parse("$good\n{broken\n\n$good\n")
-    assert all.len() == 2
-    assert all[0].text == "say \"hi\""
+test "times go to text and back" {
+    assert stamp(0.0) == "1970-01-01T00:00:00Z"
+    assert stamp(1709210096.0) == "2024-02-29T12:34:56Z"
+    assert unix("2024-02-29T12:34:56Z") == 1709210096.0
+    assert unix(stamp(1798293909.0)) == 1798293909.0
+    assert unix("soon") == 0.0
+}
+
+test "a file from 1.4 is read, and stays as it is behind the new entry" {
+    let old = r#"[{"duration":3.25,"id":"A-1","text":"say \"hi\" [or not] {ok}","timestamp":"2026-10-01T08:00:00Z","wordCount":5},{"id":"B","new":1}]"#
+    assert parse(old).len() == 1
+    assert parse(old)[0].text == "say \"hi\" [or not] {ok}"
+    let file = insert(old, sample("C", 1709210096.0, 1.0, "newest"))?
+    assert file.contains(old[1..old.len()])
+    assert parse(file).len() == 2
+    assert parse(file)[0].id == "C"
+}
+
+test "an empty history starts a new list" {
+    assert parse(insert("", sample("a", 1.0, 1.0, "one"))?).len() == 1
+    assert parse(insert(" [ ] ", sample("a", 1.0, 1.0, "one"))?).len() == 1
+}
+
+test "a file that is not a list is never treated as one" {
+    assert (try insert("{not an array", sample("a", 1.0, 1.0, "one"))) is .Err(_)
+    assert (try insert("[{\"id\":1}", sample("a", 1.0, 1.0, "one"))) is .Err(_)
+    assert (try insert("[1,2]", sample("a", 1.0, 1.0, "one"))) is .Err(_)
+}
+
+test "the oldest entry leaves when the list is full" {
+    let file = "[]"
+    for i in 0..2003u64 { file = insert(file, sample("$i", 1.0, 1.0, "w"))? }
+    let all = parse(file)
+    assert all.len() == 2000
+    assert all[0].id == "2002"
+    assert all[1999].id == "3"
 }

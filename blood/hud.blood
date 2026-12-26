@@ -37,6 +37,9 @@ pub struct Hud {
     pub timer: str = ""
     pub status: str = ""
     pub bars: [f64; 26] = [0.0; 26]
+    goals: [f64; 26] = [0.0; 26]
+    sampled: f64 = 0.0
+    eased: f64 = 0.0
     next_id: u64 = 0
     open: macwispr.motion.Value
     width: macwispr.motion.Value
@@ -189,6 +192,27 @@ priv fn resize(mut h: Hud, now: f64) {
     macwispr.motion.go(mut h.card, card_h(h), REFLOW, now)
     if has_text { macwispr.motion.go(mut h.text_in, 1.0, spring, now) }
     if content_h(h) >= MAX_H { macwispr.motion.go(mut h.scroll, content_h(h) - MAX_H, .EaseOut { seconds: 0.28 }, now) }
+}
+
+/// The next microphone level (0 to 1) moves in from the right 24 times a second.
+pub fn hear(mut h: Hud, level: f64, now: f64) {
+    if now - h.sampled >= 1.0 / 24.0 {
+        h.sampled = now
+        for i in 1..BARS { h.goals[i - 1] = h.goals[i]; h.bars[i - 1] = h.bars[i] }
+        let loud = level * 9.0
+        h.goals[BARS - 1] = if loud <= 0.0 { 0.0 } else { unit(std.f64.exp(0.65 * std.f64.ln(loud))) }
+    }
+    if now - h.eased >= 1.0 / 31.0 {
+        h.eased = now
+        for i in 0..BARS { h.bars[i] += (h.goals[i] - h.bars[i]) * 0.45 }
+    }
+}
+
+/// Something still moves; otherwise the next frame looks like this one.
+pub fn moving(h: Hud, now: f64) -> bool {
+    if h.phase == .Listening { return true }
+    for w in h.words { if macwispr.motion.moving(w.shown, now) { return true } }
+    macwispr.motion.moving(h.width, now) || macwispr.motion.moving(h.height, now) || macwispr.motion.moving(h.scroll, now)
 }
 
 /// Draws into a window `w` points wide; the island hangs from the middle of its top edge.

@@ -15,6 +15,7 @@ typedef struct { Op *ops; uint32_t n, cap; char *bytes; uint32_t bn, bcap; } Lis
 static List g_back[MAX_SURFACES], g_front[MAX_SURFACES];
 static uint32_t g_now;
 void (*mw_paint_changed)(uint32_t surface);
+bool mw_paint_live;
 
 static Op *add(uint8_t op) {
     List *l = &g_back[g_now];
@@ -119,6 +120,7 @@ static NSColor *color(uint32_t c, double alpha) {
         case 9: base = NSColor.linkColor; break;
         case 10: base = [NSColor.textColor colorWithAlphaComponent:1]; break; // black or white
         case 11: { // stands in for the window's material
+            if (mw_paint_live) return NSColor.clearColor;
             bool dark = [[NSAppearance.currentDrawingAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
             base = [NSColor colorWithSRGBRed:dark ? 35 / 255.0 : 241 / 255.0 green:dark ? 35 / 255.0 : 241 / 255.0 blue:dark ? 35 / 255.0 : 241 / 255.0 alpha:1];
             break;
