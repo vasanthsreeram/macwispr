@@ -1,4 +1,4 @@
-# Signed + notarized release on version tags (v*).
+# Signed + notarized release of the Swift app on version tags (v1.[0-4].*).
 #
 # Required repo secrets — see docs/CI.md:
 #   DEVELOPER_ID_CERTIFICATE_P12
@@ -16,8 +16,10 @@ name: Release
 
 on:
   push:
+    # Only the Swift versions. MacWispr from 1.5.0 on (blood/) is built, notarized and published by hand from a Mac with
+    # blood/package-mac.sh release: this job would build the Swift app and publish it over the new one.
     tags:
-      - "v*"
+      - "v1.[0-4].*"
   workflow_dispatch:
     inputs:
       tag:
@@ -42,6 +44,10 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           else
             TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ "$TAG" != v1.[0-4].* ]]; then
+            echo "::error::This workflow builds the Swift app, which ends with 1.4. See docs/context/RELEASE_1.5.0.md."
+            exit 1
           fi
           VERSION="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"

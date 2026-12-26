@@ -618,7 +618,7 @@ static NSError *transcribe_file(NSString *pcm, void (^part)(double from, double 
     NSString *wav = as_wav(pcm, &error);
     if (!wav) return error;
     Tell tell = {part, done};
-    int32_t code = mw_transcribe(NULL, 0, wav.fileSystemRepresentation, "auto", &g_cancel, on_part, on_share, &tell, NULL);
+    int32_t code = mw_transcribe(NULL, 0, wav.fileSystemRepresentation, NULL, &g_cancel, on_part, on_share, &tell, NULL);
     unlink(wav.fileSystemRepresentation);
     static NSString *const why[] = {nil, @"The speech model could not be loaded.", @"The recording could not be read.", @"The speech engine failed.", @"out of memory", @"cancelled"};
     return code == 0 ? nil : problem(code > 0 && code < 6 ? why[code] : @"The speech engine failed.");

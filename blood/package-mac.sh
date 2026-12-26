@@ -3,7 +3,7 @@
 #   ./package-mac.sh             the preview, with its own identity, settings and data, and without updates
 #   ./package-mac.sh release     MacWispr.app, the zip for updates and the DMG, named as before
 #   BLOOD=/path/to/blood                 compiler, 0.0.23
-#   VERSION=2.0.1                        otherwise the numbers below
+#   VERSION=1.5.1                        otherwise the numbers below
 #   MACWISPR_SIGN_IDENTITY, MACWISPR_NOTARY_PROFILE   optional, as in scripts/build-app.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -12,7 +12,7 @@ ROOT="$(cd .. && pwd)"
 OUT="${OUT:-$ROOT/dist}"
 MODE="${1:-preview}"
 if [[ "$MODE" == release ]]; then
-  VERSION="${VERSION:-2.0.0}" NAME="MacWispr" ID="com.vasanthsreeram.macwispr"
+  VERSION="${VERSION:-1.5.0}" NAME="MacWispr" ID="com.vasanthsreeram.macwispr"
   [[ "${MACWISPR_SIGN_IDENTITY:--}" != "-" ]] || { echo "A release needs MACWISPR_SIGN_IDENTITY (docs/context/SIGNING.md)." >&2; exit 1; }
 else
   VERSION="${VERSION:-0.5.0}" NAME="MacWispr Blood" ID="com.vasanthsreeram.macwispr.blood"
@@ -20,6 +20,9 @@ fi
 APP="$OUT/$NAME.app"
 mkdir -p "$OUT"
 MACOSX_DEPLOYMENT_TARGET=15.0 "$BLOOD" build -o "$OUT/macwispr-blood"
+# The engine must be built for macOS 15 too (MACOSX_DEPLOYMENT_TARGET=14.0 make cohere in mlx-asm). Otherwise the app does
+# not start there: macOS 15 has no Metal 4.
+if nm -m "$OUT/macwispr-blood" | grep 'undefined.*MTL4' | grep -v weak; then echo "error: this needs macOS 26" >&2; exit 1; fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses" "$APP/Contents/Helpers"
 strip -x "$OUT/macwispr-blood" 2>/dev/null

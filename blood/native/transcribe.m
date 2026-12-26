@@ -563,6 +563,9 @@ static int32_t compute_meeting_regions(const float *samples,
 // 3. Engine Queue, Idle Trim & Dictation Priority Coordinator
 // =============================================================================
 
+// MacWispr writes English; the model is told so, instead of guessing from the sound.
+static const char *const kLanguage = "en";
+
 static dispatch_queue_t g_engine_q; // serial: owns g_model & g_model_dir
 static CohereAsrModel *g_model;
 static NSString *g_model_dir;
@@ -638,7 +641,7 @@ static bool open_model_on_engine_q(void) {
     float *tone = malloc(MW_SAMPLE_RATE * sizeof(float));
     if (tone) {
         for (size_t i = 0; i < MW_SAMPLE_RATE; i++) tone[i] = 0.01f * sinf((float)i * 0.0864f);
-        CohereAsrOptions options = {"en", "clean", 1};
+        CohereAsrOptions options = {kLanguage, "clean", 1};
         char *out = NULL;
         cohere_asr_transcribe(g_model, tone, MW_SAMPLE_RATE, &options, &out);
         cohere_asr_free_text(out);
@@ -747,7 +750,7 @@ void mw_transcribe_partial_buf(float *pcm, size_t count, uint64_t take) {
                 g_cancel_partial = 1;
                 cancelled = true;
             } else {
-                CohereAsrOptions options = {"auto", "clean", 1};
+                CohereAsrOptions options = {kLanguage, "clean", 1};
                 char *out = NULL;
                 cohere_asr_set_cancel_flag(g_model, &g_cancel_partial);
                 int trc = cohere_asr_transcribe(g_model, pcm, count, &options, &out);
@@ -799,7 +802,7 @@ void mw_transcribe_final_ring(MWSampleRing *ring, uint64_t take) {
                     error = @(cohere_asr_last_error());
                 } else {
                     mw_plan_windows(total, MW_CHUNK_WINDOW_SAMPLES, MW_CHUNK_OVERLAP_SAMPLES, wins, n_win);
-                    CohereAsrOptions options = {"auto", "clean", 1};
+                    CohereAsrOptions options = {kLanguage, "clean", 1};
                     cohere_asr_set_cancel_flag(g_model, NULL);
                     for (size_t wi = 0; wi < n_win; wi++) {
                         if (mw_audio_is_take_cancelled(take) || atomic_load(&g_shutting_down)) break;
@@ -940,7 +943,7 @@ int32_t mw_transcribe(const float *samples,
         return 4;
     }
 
-    const char *lang = (language && *language) ? language : "auto";
+    const char *lang = (language && *language) ? language : kLanguage;
     NSMutableString *joined_parts = (pause_cut && out_text) ? [NSMutableString new] : nil;
     NSString *stitched = (!pause_cut && out_text) ? @"" : nil;
     int32_t rc = 0;

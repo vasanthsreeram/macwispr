@@ -140,7 +140,7 @@ priv fn developer(mut s: macwispr.form.Form, p: Page, a: macwispr.app.App) needs
 
 /// The speech model and how it is doing. There is one, so nothing has to be chosen.
 priv fn model(mut s: macwispr.form.Form, a: macwispr.app.App) needs { macwispr.paint.Paint, macwispr.ui.Ui } {
-    let about = "Most accurate and fastest. 14 languages, including Chinese, Japanese, Korean and Arabic."
+    let about = "Writes English. Works on this Mac, without internet."
     let w = s.w - 42.0 - 170.0
     let h = macwispr.ui.para_height(about, w, 10.0, 0)
     let part: Option<f64> = match a.model { .Fetching { part } | .Paused { part } => .Some(part), _ => .None }

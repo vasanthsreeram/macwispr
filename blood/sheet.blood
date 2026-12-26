@@ -97,22 +97,18 @@ priv fn setup(a: macwispr.app.App) -> f64 needs { macwispr.ui.Screen } {
     y + 79.0 + 12.0 + PAD
 }
 
-const SPOKEN: str = "English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic"
-const LOST: str = "Bulgarian, Croatian, Czech, Danish, Estonian, Finnish, Hungarian, Latvian, Lithuanian, Maltese, Romanian, Russian, Slovak, Slovenian, Swedish and Ukrainian"
-
 /// For people who used another speech model before. Returns its height.
 priv fn news(y: f64) -> f64 needs { macwispr.ui.Screen } {
     let w = W - 2.0 * PAD - 24.0
-    let one = "MacWispr now uses Cohere Nano. In our test on clear, read English it made fewer mistakes and was faster."
-    let two = "It knows 14 languages: $SPOKEN."
-    let three = "No longer supported: $LOST. If you need one of these, go back to MacWispr 1.4.0."
-    let four = "Your old speech model is still on this Mac. MacWispr does not delete it."
-    let texts: [str; 4] = [one, two, three, four]
+    let one = "MacWispr now writes English only. For other languages, use MacWispr 1.4.0. It stays available to download."
+    let two = "MacWispr now uses Cohere Nano. In our test on clear, read English it made fewer mistakes and was faster than the old speech model."
+    let three = "Your old speech model is still on this Mac. MacWispr does not delete it."
+    let texts: [str; 3] = [one, two, three]
     let h: f64 = 34.0
     for t in texts { h += macwispr.ui.para_height(t, w, 11.0, 0) + 6.0 }
     h += 22.0
     macwispr.ui.card(PAD, y, W - 2.0 * PAD, h)
-    let _ = macwispr.ui.text("A new speech model", PAD + 12.0, y + 11.0, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.text("This version is for English", PAD + 12.0, y + 11.0, 13.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
     let at = y + 32.0
     for t in texts { at += macwispr.ui.para(t, PAD + 12.0, at, w, 11.0, 0, macwispr.paint.SECONDARY) + 6.0 }
     let t = std.bytes.of_str("Get MacWispr 1.4.0")
