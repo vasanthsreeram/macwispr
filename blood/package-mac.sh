@@ -15,12 +15,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses"
 strip -x "$OUT/macwispr-blood" 2>/dev/null
 cp "$OUT/macwispr-blood" "$APP/Contents/MacOS/MacWispr Blood"
 cp ../Vendor/licenses/* "$APP/Contents/Resources/licenses/"
+cp native/ed25519/license.txt "$APP/Contents/Resources/licenses/ed25519-LICENSE.txt"
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
   sips -z $s $s ../docs/assets/logo.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   sips -z $((s * 2)) $((s * 2)) ../docs/assets/logo.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
+# The same pictures again, stored a second time.
+rm "$ICONSET/icon_256x256.png" "$ICONSET/icon_512x512.png"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

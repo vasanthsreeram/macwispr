@@ -90,6 +90,10 @@ static OSStatus on_hotkey(EventHandlerCallRef next, EventRef event, void *ctx) {
     return noErr;
 }
 
+extern void mw_update_start(NSMenu *menu);
+// The updater has put the new version in place.
+void mw_quit_soon(void) { post(EV_QUIT, @"", 0); }
+
 // Call once, on the main thread, before anything else.
 void mw_start(void) {
     if (g_host) return;
@@ -106,6 +110,7 @@ void mw_start(void) {
     [menu addItemWithTitle:@"Turn On Accessibility…" action:@selector(open:) keyEquivalent:@""].target = g_host;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Quit MacWispr" action:@selector(quit:) keyEquivalent:@"q"].target = g_host;
+    mw_update_start(menu);
     g_item.menu = menu;
 
     EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
