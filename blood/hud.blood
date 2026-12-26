@@ -1,0 +1,307 @@
+/// The recording window: what it shows is a function of what happened and the time.
+/// Same shapes, sizes and timing as MacWispr 1.4 (Sources/ListeningHUDController.swift).
+namespace macwispr.hud
+
+@derive(Copy, Eq) pub enum Look { Classic, Mini, Island }
+@derive(Copy, Eq) pub enum Phase { Listening, Writing, Done, Failed }
+
+/// Text column while words are shown.
+pub const LIVE_W: f64 = 364.0
+pub const OPEN_W: f64 = 380.0
+const MIN_H: f64 = 44.0
+const MAX_H: f64 = 119.0
+pub const BARS: u64 = 26
+const WORD: u32 = 257 // medium, rounded
+const FADE: macwispr.motion.Curve = .EaseOut { seconds: 0.30 }
+const REFLOW: macwispr.motion.Curve = .EaseInOut { seconds: 0.16 }
+
+pub struct Word {
+    pub id: u64
+    pub text: str
+    pub w: f64 = 0.0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    /// Arriving in the flow, and the words' own fade and rise.
+    pub in_flow: macwispr.motion.Value
+    pub shown: macwispr.motion.Value
+    /// When `shown` starts; at most the time of the next update.
+    pub reveal_at: f64
+}
+
+pub struct Hud {
+    pub look: Look = .Island
+    pub phase: Phase = .Listening
+    pub notch_w: f64 = 0.0
+    pub notch_h: f64 = 32.0
+    pub words: Vec<Word> = []
+    pub timer: str = ""
+    pub status: str = ""
+    pub bars: [f64; 26] = [0.0; 26]
+    next_id: u64 = 0
+    open: macwispr.motion.Value
+    width: macwispr.motion.Value
+    height: macwispr.motion.Value
+    corner: macwispr.motion.Value
+    /// The line beside the camera: never narrower than its content.
+    row: macwispr.motion.Value
+    text_in: macwispr.motion.Value
+    card: macwispr.motion.Value
+    scroll: macwispr.motion.Value
+    /// The timer fades away when the first words come.
+    old_timer: str = ""
+    timer_out: macwispr.motion.Value
+    line_h: f64 = 17.0
+    is_open: bool = false
+}
+
+pub fn new(look: Look, notch_w: f64, notch_h: f64, line_h: f64) -> Hud {
+    Hud {
+        look: look
+        notch_w: notch_w
+        notch_h: notch_h
+        line_h: line_h
+        open: macwispr.motion.still(0.0)
+        width: macwispr.motion.still(closed_w(notch_w))
+        height: macwispr.motion.still(notch_h)
+        corner: macwispr.motion.still(11.0)
+        row: macwispr.motion.still(row_w(closed_w(notch_w), notch_w))
+        text_in: macwispr.motion.still(0.0)
+        card: macwispr.motion.still(MIN_H)
+        scroll: macwispr.motion.still(0.0)
+        timer_out: macwispr.motion.still(0.0)
+    }
+}
+
+priv fn row_w(w: f64, notch_w: f64) -> f64 { if w > notch_w + 112.0 { w } else { notch_w + 112.0 } }
+
+priv fn closed_w(notch_w: f64) -> f64 { if notch_w > 60.0 { notch_w } else { 60.0 } }
+
+/// Han, kana, hangul and full-width signs: they wrap one by one, without spaces.
+pub fn is_cjk(c: u32) -> bool {
+    (c >= 0x3000 && c <= 0x30FF) || (c >= 0x31F0 && c <= 0x31FF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF)
+        || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF) || (c >= 0x20000 && c <= 0x2A6DF)
+}
+
+/// Words, and single signs for languages written without spaces.
+pub fn tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let next = i + d.len
+        let space = d.c == 32 || d.c == 9 || d.c == 10 || d.c == 13 || d.c == 0xA0
+        if space || is_cjk(d.c) {
+            if from < i { out.push(text[from..i].clone()) }
+            if !space { out.push(text[i..next].clone()) }
+            from = next
+        }
+        i = next
+    }
+    if from < text.len() { out.push(text[from..text.len()].clone()) }
+    out
+}
+
+/// A new draft. Words that stay keep their place; the new tail fades in one after another.
+pub fn say(mut h: Hud, text: str, now: f64) needs { macwispr.paint.Paint } {
+    let incoming = tokens(text)
+    let shared: u64 = 0
+    while shared < incoming.len() && shared < h.words.len() && same(h.words[shared].text, incoming[shared]) { shared += 1 }
+    if shared == incoming.len() && shared == h.words.len() { return }
+    let old = std.mem.take(mut h.words)
+    let fresh: u64 = 0
+    let heavy = incoming.len() - shared > 12 && incoming[incoming.len() - 1].len() > 1 && is_cjk(std.text.decode_char(incoming[incoming.len() - 1], 0).c)
+    for i in 0..incoming.len() {
+        if i < old.len() && same(old[i].text, incoming[i]) {
+            let w = Word { text: incoming[i].clone(), ..old[i].clone() }
+            // Still waiting for its turn when this update came: start now.
+            if w.reveal_at > now { w.reveal_at = now; w.shown = macwispr.motion.still(0.0); macwispr.motion.go(mut w.shown, 1.0, FADE, now) }
+            h.words.push(move w)
+        } else {
+            // One word every 54 ms; three signs every 26 ms in a long Chinese tail.
+            let turn = if heavy { (fresh / 3).to_f64() * 0.026 } else { fresh.to_f64() * 0.054 }
+            let reveal = now + 0.012 + turn
+            let w = Word { id: h.next_id, text: incoming[i].clone(), in_flow: macwispr.motion.still(0.0), shown: macwispr.motion.still(0.0), reveal_at: reveal }
+            macwispr.motion.go(mut w.in_flow, 1.0, REFLOW, now)
+            macwispr.motion.go(mut w.shown, 1.0, FADE, reveal)
+            h.next_id += 1
+            fresh += 1
+            h.words.push(move w)
+        }
+    }
+    flow(mut h)
+    resize(mut h, now)
+}
+
+priv fn same(a: str, b: str) -> bool { a == b || a.lower() == b.lower() }
+
+/// Places the words left to right in lines, as wide as the text column.
+priv fn flow(mut h: Hud) needs { macwispr.paint.Paint } {
+    let single: u64 = 0
+    for w in h.words { if w.text.len() <= 4 && std.text.decode_char(w.text, 0).len == w.text.len() { single += 1 } }
+    let gap = if single * 2 >= h.words.len() { 1.5 } else { 5.0 }
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    for i in 0..h.words.len() {
+        let w = pixel_up(macwispr.paint.Paint.text_width(std.bytes.of_str(h.words[i].text), 14.0, WORD))
+        if x > 0.0 && x + w > LIVE_W - 28.0 { x = 0.0; y += h.line_h + 5.0 }
+        h.words[i].w = w
+        h.words[i].x = x
+        h.words[i].y = y
+        x += w + gap
+    }
+}
+
+/// Layout rounds sizes up to whole pixels of a 2x screen.
+priv fn pixel_up(x: f64) -> f64 { (x * 2.0).ceil() / 2.0 }
+
+priv fn content_h(h: Hud) -> f64 {
+    if h.words.is_empty() { return MIN_H }
+    h.words[h.words.len() - 1].y + h.line_h + 24.0
+}
+
+priv fn card_h(h: Hud) -> f64 {
+    let c = content_h(h)
+    if c < MIN_H { MIN_H } else { if c > MAX_H { MAX_H } else { c } }
+}
+
+/// The island grows out of the notch.
+pub fn open(mut h: Hud, now: f64) { h.is_open = true; resize(mut h, now) }
+
+pub fn close(mut h: Hud, now: f64) { h.is_open = false; resize(mut h, now) }
+
+priv fn resize(mut h: Hud, now: f64) {
+    let has_text = !h.words.is_empty()
+    if has_text && !h.timer.is_empty() {
+        h.old_timer = std.mem.take(mut h.timer)
+        h.timer_out = macwispr.motion.still(1.0)
+        macwispr.motion.go(mut h.timer_out, 0.0, .Spring { response: 0.34, damping: 0.78 }, now)
+    }
+    let w = if !h.is_open { closed_w(h.notch_w) } else { if has_text { OPEN_W } else { h.notch_w + 120.0 } }
+    let tall = h.notch_h + (if h.is_open && has_text { card_h(h) } else { 0.0 })
+    // SwiftUI: the width's spring also moves the height when both change.
+    let spring: macwispr.motion.Curve = if w != h.width.to { .Spring { response: 0.34, damping: 0.78 } } else { .Spring { response: 0.34, damping: 0.82 } }
+    macwispr.motion.go(mut h.width, w, spring, now)
+    macwispr.motion.go(mut h.height, tall, spring, now)
+    macwispr.motion.go(mut h.row, row_w(w, h.notch_w), spring, now)
+    macwispr.motion.go(mut h.corner, if h.is_open && has_text { 22.0 } else { 11.0 }, spring, now)
+    macwispr.motion.go(mut h.open, if h.is_open { 1.0 } else { 0.0 }, spring, now)
+    macwispr.motion.go(mut h.card, card_h(h), REFLOW, now)
+    if has_text { macwispr.motion.go(mut h.text_in, 1.0, spring, now) }
+    if content_h(h) >= MAX_H { macwispr.motion.go(mut h.scroll, content_h(h) - MAX_H, .EaseOut { seconds: 0.28 }, now) }
+}
+
+/// Draws into a window `w` points wide; the island hangs from the middle of its top edge.
+pub fn draw(h: Hud, w: f64, now: f64) needs { macwispr.paint.Paint } {
+    if h.look != .Island { return draw_card(h, w, now) }
+    let wide = macwispr.motion.at(h.width, now)
+    let tall = macwispr.motion.at(h.height, now)
+    let left = (w - wide) / 2.0
+    let open = unit(macwispr.motion.at(h.open, now))
+    macwispr.paint.Paint.push(0.0, 0.0, 1.0, 0.0)
+    macwispr.paint.Paint.clip(left, 0.0, wide, tall, 0.0, macwispr.motion.at(h.corner, now))
+    macwispr.paint.Paint.fill(left, 0.0, wide, tall, 0.0, 0.0, macwispr.paint.BLACK, 1.0)
+    macwispr.paint.Paint.push(0.0, 0.0, open, 0.0)
+    let mid = h.notch_h / 2.0
+    let line = macwispr.motion.at(h.row, now)
+    let start = (w - line) / 2.0
+    if h.phase == .Done {
+        macwispr.paint.Paint.symbol(std.bytes.of_str("checkmark"), start + 30.0, mid, 12.0, macwispr.paint.BOLD, macwispr.paint.PRIMARY, 1.0)
+    } else {
+        bars(h, 9, start + 12.0, mid - 7.0, 36.0, 14.0)
+    }
+    let left_over = unit(macwispr.motion.at(h.timer_out, now))
+    if !h.timer.is_empty() || left_over > 0.0 {
+        let style = macwispr.paint.MEDIUM + macwispr.paint.ROUNDED + macwispr.paint.TABULAR
+        let text = std.bytes.of_str(if h.timer.is_empty() { h.old_timer } else { h.timer })
+        let tw = pixel_up(macwispr.paint.Paint.text_width(text, 11.0, style))
+        let th = macwispr.paint.Paint.text_height(11.0, style)
+        macwispr.paint.Paint.text(text, start + line - 30.0 - tw / 2.0, mid - th / 2.0, 11.0, style, macwispr.paint.SECONDARY, if h.timer.is_empty() { left_over } else { 1.0 })
+    }
+    macwispr.paint.Paint.pop()
+    if !h.words.is_empty() {
+        macwispr.paint.Paint.push(0.0, 0.0, open * unit(macwispr.motion.at(h.text_in, now)), 0.0)
+        words(h, (w - LIVE_W) / 2.0, h.notch_h, now)
+        macwispr.paint.Paint.pop()
+    }
+    macwispr.paint.Paint.pop()
+}
+
+/// Classic and Mini: a card of its own size under the menu bar.
+pub fn card_size(h: Hud, now: f64) -> (f64, f64) {
+    if h.words.is_empty() || h.phase == .Done || h.phase == .Failed { (180.0, 40.0) } else { (LIVE_W, macwispr.motion.at(h.card, now)) }
+}
+
+/// The material behind the card is the window's; `CARD` stands in for it in pictures.
+const CARD: u32 = 11
+
+priv fn draw_card(h: Hud, w: f64, now: f64) needs { macwispr.paint.Paint } {
+    let (wide, tall) = card_size(h, now)
+    let x = (w - wide) / 2.0
+    let radius = if wide == LIVE_W { 16.0 } else { tall / 2.0 }
+    macwispr.paint.Paint.push(0.0, 0.0, 1.0, 0.0)
+    macwispr.paint.Paint.clip(x, 0.0, wide, tall, radius, radius)
+    macwispr.paint.Paint.fill(x, 0.0, wide, tall, radius, radius, CARD, 1.0)
+    if wide == LIVE_W {
+        words(h, x, 0.0, now)
+    } else {
+        chrome(h, x + 16.0, tall / 2.0)
+    }
+    macwispr.paint.Paint.pop()
+    macwispr.paint.Paint.stroke(x, 0.0, wide, tall, radius, 0.5, macwispr.paint.PRIMARY, 0.10)
+}
+
+/// Waveform and time, or how it went.
+priv fn chrome(h: Hud, x: f64, mid: f64) needs { macwispr.paint.Paint } {
+    let at = x
+    let title = match h.phase { .Listening => "", .Writing => "Finalizing", .Done => "Done", .Failed => "Failed" }
+    if h.phase == .Listening {
+        macwispr.paint.Paint.push(0.0, 0.0, 1.0, 0.0)
+        macwispr.paint.Paint.clip(at, mid - 9.0, 92.0, 18.0, 0.0, 0.0)
+        bars(h, BARS, at, mid - 9.0, 92.0, 18.0)
+        macwispr.paint.Paint.pop()
+        at += 100.0
+    } else {
+        at += line(title, at, mid, 13.0, macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED, macwispr.paint.PRIMARY) + 8.0
+    }
+    if !h.timer.is_empty() {
+        at += line(h.timer, at, mid, 12.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED + macwispr.paint.TABULAR, macwispr.paint.SECONDARY) + 8.0
+    }
+    if !h.status.is_empty() { let _ = line(h.status, at, mid, 12.0, macwispr.paint.MEDIUM + macwispr.paint.ROUNDED, macwispr.paint.SECONDARY) }
+}
+
+/// One line of text centred on `mid`; returns its width.
+priv fn line(text: str, x: f64, mid: f64, size: f64, style: u32, color: u32) -> f64 needs { macwispr.paint.Paint } {
+    let bytes = std.bytes.of_str(text)
+    macwispr.paint.Paint.text(bytes, x, mid - macwispr.paint.Paint.text_height(size, style) / 2.0, size, style, color, 1.0)
+    pixel_up(macwispr.paint.Paint.text_width(bytes, size, style))
+}
+
+priv fn unit(x: f64) -> f64 { if x < 0.0 { 0.0 } else { if x > 1.0 { 1.0 } else { x } } }
+
+priv fn words(h: Hud, x: f64, y: f64, now: f64) needs { macwispr.paint.Paint } {
+    let up = macwispr.motion.at(h.scroll, now)
+    for w in h.words {
+        let p = macwispr.motion.at(w.shown, now)
+        let alpha = unit(macwispr.motion.at(w.in_flow, now)) * (0.18 + 0.82 * p)
+        macwispr.paint.Paint.text(std.bytes.of_str(w.text), x + 14.0 + w.x, y + 12.0 + w.y - up + 4.0 * (1.0 - p), 14.0, WORD, macwispr.paint.PRIMARY, alpha)
+    }
+}
+
+/// The newest `n` levels as bars around the middle of a box.
+priv fn bars(h: Hud, n: u64, x: f64, y: f64, w: f64, tall: f64) needs { macwispr.paint.Paint } {
+    let total = n.to_f64() * 4.0 - 1.5
+    let bx = x + (w - total) / 2.0
+    for i in 0..n {
+        let level = h.bars[BARS - n + i] * tall
+        let bh = if level > 2.0 { level } else { 2.0 }
+        macwispr.paint.Paint.fill(bx, y + (tall - bh) / 2.0, 2.5, bh, 99.0, 99.0, macwispr.paint.PRIMARY, 0.85)
+        bx += 4.0
+    }
+}
+
+test "text splits into words and single Chinese signs" {
+    assert tokens("Hello, big world") == ["Hello,", "big", "world"]
+    assert tokens("你好 ok") == ["你", "好", "ok"]
+    assert tokens("  ").is_empty()
+}

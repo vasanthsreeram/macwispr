@@ -1,0 +1,37 @@
+/// Drawing. The app says what goes where in points, y down; `native/paint.m` draws it.
+namespace macwispr.paint
+
+pub extern service Paint {
+    fn begin(surface: u32) = "mw_paint_begin"
+    fn end() = "mw_paint_end"
+    fn fill(x: f64, y: f64, w: f64, h: f64, top: f64, bottom: f64, color: u32, alpha: f64) = "mw_paint_fill"
+    fn stroke(x: f64, y: f64, w: f64, h: f64, radius: f64, width: f64, color: u32, alpha: f64) = "mw_paint_stroke"
+    fn text(text: [u8], x: f64, y: f64, size: f64, style: u32, color: u32, alpha: f64) = "mw_paint_text"
+    fn symbol(name: [u8], x: f64, y: f64, size: f64, weight: u32, color: u32, alpha: f64) = "mw_paint_symbol"
+    fn push(dx: f64, dy: f64, alpha: f64, blur: f64) = "mw_paint_push"
+    fn clip(x: f64, y: f64, w: f64, h: f64, top: f64, bottom: f64) = "mw_paint_clip"
+    fn pop() = "mw_paint_pop"
+    fn text_width(text: [u8], size: f64, style: u32) -> f64 = "mw_text_width"
+    fn text_height(size: f64, style: u32) -> f64 = "mw_text_height"
+    fn png(surface: u32, w: f64, h: f64, scale: f64, dark: u32, path: [u8]) -> i32 = "mw_paint_png"
+}
+
+// Colours that follow light and dark, as `native/paint.m` numbers them.
+pub const PRIMARY: u32 = 0
+pub const SECONDARY: u32 = 1
+pub const TERTIARY: u32 = 2
+pub const WINDOW: u32 = 3
+pub const CONTROL: u32 = 4
+pub const ACCENT: u32 = 5
+pub const GREEN: u32 = 6
+pub const BLACK: u32 = 0x1000000
+pub const WHITE: u32 = 0x1FFFFFF
+
+// Text styles: weight, plus ROUNDED or MONO, plus TABULAR for digits of one width.
+pub const REGULAR: u32 = 0
+pub const MEDIUM: u32 = 1
+pub const SEMIBOLD: u32 = 2
+pub const BOLD: u32 = 3
+pub const ROUNDED: u32 = 256
+pub const MONO: u32 = 512
+pub const TABULAR: u32 = 65536

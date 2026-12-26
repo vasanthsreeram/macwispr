@@ -11,7 +11,7 @@ Package {
     ffi: Ffi {
         symbols: ["mw_*"]
         macos: Link {
-            c_sources: ["native/host.m"]
+            c_sources: ["native/host.m", "native/paint.m"]
             include_dirs: ["native", "native/engine"]
             c_flags: ["-fobjc-arc", "-std=c23"]
             libs: ["cohere"]

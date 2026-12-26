@@ -1,0 +1,102 @@
+/// SwiftUI's animation curves as functions of time.
+namespace macwispr.motion
+
+/// How a value gets from one number to the next.
+@derive(Copy, Eq)
+pub enum Curve {
+    /// Immediately.
+    Snap
+    EaseOut { seconds: f64 }
+    EaseInOut { seconds: f64 }
+    /// `.spring(response:dampingFraction:)`.
+    Spring { response: f64, damping: f64 }
+}
+
+/// A number on its way to `to`. Read it at any time with `at`.
+@derive(Copy)
+pub struct Value {
+    from: f64 = 0.0
+    pub to: f64 = 0.0
+    speed: f64 = 0.0
+    start: f64 = 0.0
+    curve: Curve = .Snap
+}
+
+pub fn still(x: f64) -> Value { Value { from: x, to: x } }
+
+pub fn at(v: Value, now: f64) -> f64 {
+    let t = now - v.start
+    if t <= 0.0 { return if v.curve is .Snap { v.to } else { v.from } }
+    match v.curve {
+        .Snap => v.to
+        .EaseOut { seconds } => v.from + (v.to - v.from) * bezier(t / seconds, 0.0, 0.0, 0.58, 1.0)
+        .EaseInOut { seconds } => v.from + (v.to - v.from) * bezier(t / seconds, 0.42, 0.0, 0.58, 1.0)
+        .Spring { response, damping } => v.to - spring(v.to - v.from, v.speed, response, damping, t).0
+    }
+}
+
+/// Sends the value somewhere else. A spring keeps its speed.
+pub fn go(mut v: Value, to: f64, curve: Curve, now: f64) {
+    if to == v.to { return }
+    let from = at(v, now)
+    let step = 0.0005
+    let speed = if v.curve is .Snap { 0.0 } else { (at(v, now + step) - from) / step }
+    v = Value { from: from, to: to, speed: speed, start: now, curve: curve }
+}
+
+pub fn moving(v: Value, now: f64) -> bool {
+    let long = match v.curve {
+        .Snap => 0.0
+        .EaseOut { seconds } => seconds
+        .EaseInOut { seconds } => seconds
+        .Spring { response, damping } => response / damping * 2.2
+    }
+    now < v.start + long
+}
+
+/// Distance still to go, and its speed, `t` seconds after starting `distance` away.
+priv fn spring(distance: f64, speed: f64, response: f64, damping: f64, t: f64) -> (f64, f64) {
+    let w = 6.283185307179586 / response
+    let wd = w * (1.0 - damping * damping).sqrt()
+    let decay = std.f64.exp(-damping * w * t)
+    let b = (damping * w * distance - speed) / wd
+    (decay * (distance * std.f64.cos(wd * t) + b * std.f64.sin(wd * t)), 0.0)
+}
+
+/// CSS-style cubic: the height of the curve where its x is `x`.
+priv fn bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let lo = 0.0
+    let hi = 1.0
+    let s = x
+    for _ in 0..40u64 {
+        let u = 1.0 - s
+        let px = 3.0 * u * u * s * x1 + 3.0 * u * s * s * x2 + s * s * s
+        if px < x { lo = s } else { hi = s }
+        s = (lo + hi) / 2.0
+    }
+    let u = 1.0 - s
+    3.0 * u * u * s * y1 + 3.0 * u * s * s * y2 + s * s * s
+}
+
+test "curves start and end where they should" {
+    let v = still(10.0)
+    go(mut v, 20.0, .EaseOut { seconds: 0.3 }, 1.0)
+    assert at(v, 1.0) == 10.0
+    assert at(v, 1.3) == 20.0
+    assert at(v, 1.1) > 14.0
+}
+
+test "a spring passes its goal and settles" {
+    let v = still(0.0)
+    go(mut v, 1.0, .Spring { response: 0.34, damping: 0.78 }, 0.0)
+    let top = 0.0
+    for i in 0..100u64 {
+        let x = at(v, i.to_f64() / 100.0)
+        if x > top { top = x }
+    }
+    assert top > 1.0
+    assert top < 1.05
+    assert at(v, 2.0) > 0.9999
+}

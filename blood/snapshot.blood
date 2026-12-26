@@ -1,0 +1,50 @@
+/// Development tool, not part of the app: draws the app's windows to PNG files, so they
+/// can be compared with 1.4 (tools/compare.m).
+///   snapshot <times.txt> <out folder> <light|dark> <island|classic2>
+namespace macwispr.snapshot
+
+const DRAFTS: [str; 4] = [
+    "Could you move", "Could you move the meeting to Thursday",
+    "Could you move the meeting to Thursday afternoon, and tell everyone",
+    "Could you move the meeting to Thursday afternoon, and tell everyone the new room is upstairs",
+]
+
+priv fn event(mut h: macwispr.hud.Hud, n: u64, now: f64) needs { macwispr.paint.Paint } {
+    match n {
+        0 => { h.timer = "0:07"; h.phase = .Listening }
+        1 => macwispr.hud.open(mut h, now)
+        2 | 3 | 4 | 5 => { macwispr.hud.say(mut h, DRAFTS[n - 2], now) }
+        6 => { h.phase = .Done; h.status = "17 words · 91 ms" }
+        _ => macwispr.hud.close(mut h, now)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let a = std.os.args()
+    if a.len() < 4 { return 2 }
+    let times = std.sys.Fs.read_text(a[0])?
+    let dark: u32 = if a[2] == "dark" { 1 } else { 0 }
+    let island = a[3] == "island"
+    provide { macwispr.paint.Paint } {
+        let style = macwispr.paint.MEDIUM + macwispr.paint.ROUNDED
+        let h = macwispr.hud.new(if island { .Island } else { .Classic }, 180.0, 32.0, macwispr.paint.Paint.text_height(14.0, style))
+        for line in times.lines() {
+            let p = line.split(" ")
+            if p.len() < 3 { continue }
+            let n = std.num.parse_u64(p[1])?
+            let now = std.num.parse_f64(p[2])?
+            if p[0] == "event" { event(mut h, n, now); continue }
+            let name = "0000${n}"
+            // SwiftUI starts and ticks up to 48 ms late; the comparison takes the closest.
+            for late in 0..7u64 {
+                macwispr.paint.Paint.begin(0)
+                macwispr.paint.Paint.push(0.0, if island { 0.0 } else { 10.0 }, 1.0, 0.0)
+                macwispr.hud.draw(h, 420.0, now - late.to_f64() * 0.008)
+                macwispr.paint.Paint.pop()
+                macwispr.paint.Paint.end()
+                let _ = macwispr.paint.Paint.png(0, 420.0, 181.0, 2.0, if island { 1 } else { dark }, std.bytes.of_str("${a[1]}-${late * 8}/${name[name.len() - 4..name.len()]}.png"))
+            }
+        }
+    }
+    0
+}
