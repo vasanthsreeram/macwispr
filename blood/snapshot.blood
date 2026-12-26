@@ -6,6 +6,7 @@
 ///   snapshot page <pane> <out.png> <light|dark> <width> <height>     the window with a page; pane: home, appearance, ...
 ///   snapshot sheet <out.png> <light|dark> <setup|new|fetching|privacy>
 ///   snapshot panel <out.png> <light|dark>
+///   snapshot history <file> <remove|correct> <id> [text]            what the History page does to history.json
 ///     MACWISPR_DATA_DIR: folder with an invented history.json; MACWISPR_LOGO: docs/assets/logo.png
 namespace macwispr.snapshot
 
@@ -174,6 +175,12 @@ priv fn panel(a: Vec<str>) needs { std.sys.Fs, std.sys.Env, macwispr.ui.Screen }
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let a = std.os.args()
     provide { macwispr.hud.Drawing, macwispr.ui.Ui, macwispr.host.Host, macwispr.recorder.Local, macwispr.recorder.Sound } {
+        if a.len() >= 4 && a[0] == "history" {
+            let old = std.sys.Fs.read_text(a[1])?
+            let new = if a[2] == "remove" { macwispr.history.remove(old, a[3]) } else { macwispr.history.correct(old, a[3], a[4]) }
+            let .Some(file) = new else { return 3 }
+            return if macwispr.host.Host.write(std.bytes.of_str(a[1]), std.bytes.of_str(file)) == 0 { 0 } else { 4 }
+        }
         if a.len() == 6 && a[0] == "page" { page(a); return 0 }
         if a.len() == 4 && a[0] == "sheet" { sheet(a); return 0 }
         if a.len() == 3 && a[0] == "panel" { panel(a); return 0 }

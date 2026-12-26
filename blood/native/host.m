@@ -168,6 +168,7 @@ extern bool mw_find_caret(pid_t front, CGRect *out);
 extern void mw_caret_prepare(void);
 extern void mw_caret_undo(void);
 static void ensure_hud_panel(void);
+void mw_host_rehearse_if_fake(void);
 
 // The updater has put the new version in place.
 void mw_quit_soon(void) { post_utf8(EV_QUIT, NULL, 0, 0); }
@@ -193,6 +194,8 @@ void mw_start(void) {
     // Initialize speech engine queue and audio/device subsystem off the hotkey path.
     mw_transcribe_init();
     mw_audio_init();
+    // Tests of the download: there is no model to wait for.
+    if (getenv("MACWISPR_MODEL_MIRROR")) mw_host_rehearse_if_fake();
 }
 
 // True for the released app; previews have their own settings, data and shortcut.
@@ -228,7 +231,7 @@ void mw_wait(double seconds) {
 }
 
 // One dictation of 3.7 s without a key press, or the events of MACWISPR_FAKE_KEYS: "1@0 2@3.7 5@8" is
-// the shortcut down, up after 3.7 s, and quit after 8 s.
+// the shortcut down, up after 3.7 s, and quit after 8 s. "14:45@1" is a click on 45, "15:1033:60@1" the value 60 for 1033.
 void mw_host_rehearse_if_fake(void) {
     static bool done;
     if (!fake_mic() || done) return;
@@ -237,8 +240,11 @@ void mw_host_rehearse_if_fake(void) {
     for (NSString *key in [keys componentsSeparatedByString:@" "]) {
         NSArray<NSString *> *part = [key componentsSeparatedByString:@"@"];
         if (part.count != 2) continue;
-        uint32_t kind = (uint32_t)part[0].integerValue;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(part[1].doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ post_utf8(kind, NULL, 0, 0); });
+        NSArray<NSString *> *what = [part[0] componentsSeparatedByString:@":"];
+        uint32_t kind = (uint32_t)what[0].integerValue;
+        double value = what.count > 1 ? what[1].doubleValue : 0;
+        NSString *text = what.count > 2 ? what[2] : nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(part[1].doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ mw_post(kind, text, value); });
     }
 }
 

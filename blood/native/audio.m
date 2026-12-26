@@ -568,7 +568,7 @@ static MWSampleRing *g_live_ring; // retained; read by mw_partial() & audio tap
 static uint64_t g_live_take;      // take id owning g_live_ring
 
 static _Atomic uint64_t g_next_take;
-static _Atomic uint64_t g_cancelled_up_to; // any take <= this was cancelled via mw_record_cancel()
+static _Atomic uint64_t g_cancelled[64]; // the takes cancelled via mw_record_cancel(), by their last digits
 static _Atomic bool g_is_recording;   // true while key held / actively recording (false during tail)
 static _Atomic bool g_capturing;      // true during recording AND release tail (blocks bg meeting jobs)
 static _Atomic bool g_meter_active;   // false immediately on release so mw_level() drops to 0 at once
@@ -1078,7 +1078,7 @@ bool mw_audio_is_capturing(void) {
 }
 
 bool mw_audio_is_take_cancelled(uint64_t take) {
-    return take == 0 || take <= atomic_load_explicit(&g_cancelled_up_to, memory_order_acquire);
+    return take == 0 || atomic_load_explicit(&g_cancelled[take % 64], memory_order_acquire) == take;
 }
 
 void mw_set_input_device(const uint8_t *uid, uint64_t n) {
@@ -1215,10 +1215,9 @@ void mw_record_cancel(void) {
     atomic_store(&g_is_recording, false);
     atomic_store(&g_meter_active, false);
     atomic_store(&g_level, 0.0f);
-    // Mark all takes up to and including the current take cancelled (atomic monotonic max).
+    // Only this take: the one before it may still be written.
     uint64_t cur = atomic_load(&g_next_take);
-    uint64_t prev = atomic_load(&g_cancelled_up_to);
-    while (cur > prev && !atomic_compare_exchange_weak(&g_cancelled_up_to, &prev, cur)) {}
+    atomic_store(&g_cancelled[cur % 64], cur);
 
     mw_host_arm_cancel_key(false);
     mw_transcribe_cancel_dictation();

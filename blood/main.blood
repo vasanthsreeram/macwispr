@@ -11,6 +11,9 @@ struct State {
     /// `macwispr.host.Host.clock` when the recording began.
     started: f64 = 0.0
     seconds: f64 = 0.0
+    /// Lengths of the dictations being written, oldest first. There is more than one, or a new recording
+    /// besides, when the shortcut is pressed again before the last text is there.
+    writing: Vec<f64> = []
     next_draft: f64 = 0.0
     /// The finished text and how long it took, while the cursor is looked for.
     landing: Option<(str, f64)> = .None
@@ -132,11 +135,11 @@ priv fn shortcuts(mut s: State) needs { macwispr.host.Host } {
 }
 
 /// Adds the dictation to `history.json`, which 1.4 and its command line tool read too.
-priv fn save(s: State, text: str, words: u64) needs { macwispr.host.Host, std.sys.Fs } {
+priv fn save(s: State, text: str, words: u64, seconds: f64) needs { macwispr.host.Host, std.sys.Fs } {
     let id = Vec.filled<u8>(36, 0)
     let _ = macwispr.host.Host.uuid(mut id)
     let entry = macwispr.history.Entry {
-        duration: s.seconds
+        duration: seconds
         id: std.text.from_utf8_slice(id.view_of()) ?? ""
         text: text.clone()
         timestamp: macwispr.history.stamp(macwispr.host.Host.unix_time())
@@ -174,7 +177,10 @@ priv fn insert(s: State, text: str) -> macwispr.dictation.Action needs { macwisp
 }
 
 priv fn begin(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
-    if s.phase == .Recording || s.phase == .Writing { return }
+    if s.phase == .Recording { return }
+    // Its text is already typed; only the way to the cursor is cut short.
+    s.landing = .None
+    s.asked = false
     if s.phase == .Broken || s.phase == .Loading {
         chime(s, s.app.settings.error)
         let n = match s.app.model {
@@ -186,6 +192,7 @@ priv fn begin(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.D
         return
     }
     if s.notice.is_some() { hide_notice(mut s) }
+    if s.phase == .Ready { s.writing.clear() }
     s.phase = .Recording
     s.started = now
     s.next_draft = now + 0.6
@@ -272,6 +279,7 @@ priv fn on_hit(mut s: State, id: u32, now: f64) needs { macwispr.ui.Screen, macw
 priv fn stop(mut s: State, now: f64) needs { macwispr.host.Host } {
     s.phase = .Writing
     s.seconds = now - s.started
+    s.writing.push(s.seconds)
     macwispr.host.Host.record_stop()
     chime(s, s.app.settings.stop)
     s.caret = .None
@@ -283,7 +291,9 @@ priv fn stop(mut s: State, now: f64) needs { macwispr.host.Host } {
 }
 
 priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing, std.sys.Fs } {
+    let seconds = s.writing.remove(0) ?? s.seconds
     let text = macwispr.dictation.tidy(raw, s.app.settings.capitalize)
+    if s.phase == .Recording || !s.writing.is_empty() { earlier(mut s, text, seconds, now); return }
     if text.is_empty() { failed(mut s, macwispr.notice.nothing_heard(), now); return }
     s.app.last_text = text.clone()
     let action = insert(s, text)
@@ -295,7 +305,19 @@ priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { macwispr.host.
         if action == .Copy { s.asked = false; s.caret = .None }
         if !s.asked { land(mut s, now) }
     }
-    save(s, text, words)
+    save(s, text, words, seconds)
+    s.app.dictations += 1
+    s.stale = true
+}
+
+/// The text of a dictation after which the user has already begun the next one: the recording window stays with that.
+priv fn earlier(mut s: State, text: str, seconds: f64, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing, std.sys.Fs } {
+    if text.is_empty() { return }
+    s.app.last_text = text.clone()
+    let action = insert(s, text)
+    if action == .NeedsAccess { show_notice(mut s, macwispr.notice.needs_accessibility(), now) }
+    if action == .PasswordField { show_notice(mut s, macwispr.notice.password_field(), now) }
+    save(s, text, macwispr.history.words(text), seconds)
     s.app.dictations += 1
     s.stale = true
 }
@@ -540,8 +562,16 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwisp
             if s.hud.arrive == .Settle { macwispr.particles.Sparks.warm(std.bytes.of_str(std.text.join(macwispr.hud.tokens(text), "\n"))) }
         }
         9 => finish(mut s, text, value, now)
-        10 => failed(mut s, macwispr.notice.from(text, .Transcription), now)
-        11 => failed(mut s, macwispr.notice.no_audio(), now)
+        10 => {
+            let _ = try s.writing.remove(0)
+            let n = macwispr.notice.from(text, .Transcription)
+            if s.phase == .Recording || !s.writing.is_empty() { show_notice(mut s, move n, now) } else { failed(mut s, move n, now) }
+        }
+        11 => {
+            // Nothing will be written of the one that just ended.
+            if s.phase == .Writing { let _ = try s.writing.pop() }
+            failed(mut s, macwispr.notice.no_audio(), now)
+        }
         14 => on_hit(mut s, value.to_u32(), now)
         13 => if s.asked { s.asked = false; s.caret = caret(text); land(mut s, now) }
         12 => {

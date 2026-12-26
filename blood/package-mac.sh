@@ -13,6 +13,7 @@ MACOSX_DEPLOYMENT_TARGET=15.0 "$BLOOD" build -o "$OUT/macwispr-blood"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses"
 strip -x "$OUT/macwispr-blood" 2>/dev/null
+codesign --force -s - "$OUT/macwispr-blood" 2>/dev/null # strip broke its signature, and macOS would not start it
 cp "$OUT/macwispr-blood" "$APP/Contents/MacOS/MacWispr Blood"
 cp ../Vendor/licenses/* "$APP/Contents/Resources/licenses/"
 cp native/ed25519/license.txt "$APP/Contents/Resources/licenses/ed25519-LICENSE.txt"
