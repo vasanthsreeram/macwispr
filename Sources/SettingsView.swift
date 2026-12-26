@@ -656,7 +656,7 @@ struct SettingsView: View {
                         }
                     )
 
-                    if appState.recordingWindowStyle == .classic || appState.recordingWindowStyle == .cursor {
+                    if appState.recordingWindowStyle == .classic || appState.recordingWindowStyle == .island {
                         Divider().padding(.leading, 16)
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -681,15 +681,15 @@ struct SettingsView: View {
                         Divider().padding(.leading, 16)
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Blood text")
-                                Text("Words drip in as you speak, then pour into the text field")
+                                Text("Particle animation")
+                                Text("Words form from particles, then fly to your cursor")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             Toggle("", isOn: Binding(
-                                get: { appState.bloodTextEnabled },
-                                set: { appState.setBloodTextEnabled($0) }
+                                get: { appState.particleTextEnabled },
+                                set: { appState.setParticleTextEnabled($0) }
                             ))
                             .toggleStyle(.switch)
                             .labelsHidden()
@@ -761,10 +761,19 @@ struct SettingsView: View {
             previewBackdrop
 
             switch style {
-            case .cursor:
-                HStack(spacing: 3) {
-                    Capsule().fill(Color.white.opacity(0.55)).frame(width: 26, height: 3)
-                    Rectangle().fill(DS.ember).frame(width: 2, height: 14)
+            case .island:
+                VStack(spacing: 0) {
+                    UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
+                        .fill(.black)
+                        .overlay {
+                            HStack(spacing: 2) {
+                                ForEach([4, 9, 6, 11, 5], id: \.self) { height in
+                                    Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: height)
+                                }
+                            }
+                        }
+                        .frame(width: 46, height: 18)
+                    Spacer(minLength: 0)
                 }
             case .classic:
                 VStack(spacing: 3) {

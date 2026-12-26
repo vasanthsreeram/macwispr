@@ -33,47 +33,7 @@ final class ListeningHUDController {
     private let box = ListeningBannerBox()
     private var sizeCancellable: AnyCancellable?
 
-    /// Where the words go in "At the cursor" mode.
-    private enum CursorSpot: Equatable {
-        case searching
-        case found(CGRect)
-        /// The app does not share its cursor position: use the classic window.
-        case unavailable
-    }
-    private var cursorSpot: CursorSpot = .unavailable
-    private var cursorSearch = 0
-    /// The caret line the card sits on, screen points with y down.
-    private var cursorRect: CGRect? {
-        if case .found(let rect) = cursorSpot, box.isAtCursor { return rect }
-        return nil
-    }
-
     private init() {}
-
-    /// Look up the text cursor as dictation starts. The mic does not wait for it.
-    /// `patient`: the app was only just asked to report it, so keep looking.
-    func findCursor(for state: AppState, patient: Bool) {
-        cursorSearch += 1
-        let search = cursorSearch
-        cursorSpot = .searching
-        hide()
-        Task { @MainActor [weak self, weak state] in
-            let look = { await Task.detached(priority: .userInitiated) { CaretLocator.locate() }.value }
-            var rect = await look()
-            let deadline = Date().addingTimeInterval(patient ? 3.5 : 0.3)
-            while rect == nil, Date() < deadline, state?.isRecording == true, self?.cursorSearch == search {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                rect = await look()
-            }
-            guard let self, let state, search == self.cursorSearch else { return }
-            self.placeAtCursor(rect)
-            self.sync(with: state)
-        }
-    }
-
-    func placeAtCursor(_ rect: CGRect?) {
-        cursorSpot = rect.map(CursorSpot.found) ?? .unavailable
-    }
 
     func sync(with state: AppState) {
         // None = fully off. Also honor legacy listeningHUDEnabled.
@@ -90,13 +50,7 @@ final class ListeningHUDController {
             return
         }
 
-        let atCursor = state.recordingWindowStyle == .cursor && cursorSpot != .unavailable
-        if atCursor, cursorSpot == .searching || state.dictationPhase == .success {
-            hide() // Nothing to report: the text is in the field.
-            return
-        }
-        box.isAtCursor = atCursor
-
+        let island = state.recordingWindowStyle == .island
         // Mini: compact timer / status only — never expand into live text card.
         let allowLiveText = state.recordingWindowStyle != .mini
 
@@ -131,12 +85,15 @@ final class ListeningHUDController {
         let wasLive = box.model.liveTranscript.map { !$0.isEmpty } ?? false
 
         ensurePanel()
-        panel?.hasShadow = !atCursor
+        islandClose?.cancel()
+        configure(island: island)
 
         if host == nil, let panel {
             let view = NSHostingView(rootView: ListeningBannerView(box: box))
             view.frame = panel.contentView?.bounds ?? .zero
             view.autoresizingMask = [.width, .height]
+            // The island covers the notch; its safe area would push the words down.
+            view.safeAreaRegions = []
             panel.contentView = view
             host = view
         }
@@ -153,7 +110,7 @@ final class ListeningHUDController {
             applyPanelSize(hasLive: true, animated: false)
         }
 
-        box.usesBlood = state.bloodTextEnabled && BloodTextOverlay.shared.isAvailable
+        box.usesParticles = state.particleTextEnabled && ParticleTextOverlay.shared.isAvailable
 
         // Waveform polls this ~24 Hz; not @Published (avoids full banner re-renders).
         box.audioLevelProvider = { [weak state] in
@@ -167,8 +124,14 @@ final class ListeningHUDController {
             statusLine: statusLine,
             showChrome: showChrome,
             glassStyle: state.liquidGlassStyle,
-            atCursor: atCursor
+            island: island ? islandMetrics : nil
         )
+
+        if island {
+            placeIsland()
+            if state.dictationPhase == .success { closeIsland(after: 1.1) }
+            return
+        }
 
         // Chrome / leave-live: snap. Ongoing live height growth: animate.
         if !hasLive {
@@ -182,33 +145,84 @@ final class ListeningHUDController {
         panel?.orderFrontRegardless()
     }
 
+    // MARK: Island
+
+    private var islandMetrics = IslandMetrics(notchWidth: 0, notchHeight: 32)
+    private var islandClose: Task<Void, Never>?
+    private var isIsland = false
+
+    /// The window is as big as the island can get and never resizes; the black
+    /// shape animates inside it. That keeps the spring smooth.
+    private func configure(island: Bool) {
+        isIsland = island
+        guard let panel, let screen = NSScreen.main else { return }
+        panel.level = island
+            ? NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2) : .floating
+        panel.hasShadow = !island
+        if island { islandMetrics = IslandMetrics(screen: screen) }
+        box.textTop = island ? islandMetrics.notchHeight : 0
+    }
+
+    private func placeIsland() {
+        guard let panel, let screen = NSScreen.main else { return }
+        let size = CGSize(width: IslandMetrics.openWidth + 40,
+                          height: islandMetrics.notchHeight + Self.liveMaxHeight + 30)
+        let frame = NSRect(x: (screen.frame.midX - size.width / 2).rounded(),
+                           y: screen.frame.maxY - size.height, width: size.width, height: size.height)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        panel.orderFrontRegardless()
+        if !box.islandOpen {
+            // One frame at notch size first, so it grows out of the notch.
+            DispatchQueue.main.async { [box] in box.islandOpen = true }
+        }
+    }
+
+    private func closeIsland(after delay: TimeInterval) {
+        islandClose?.cancel()
+        islandClose = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.box.islandOpen = false
+            try? await Task.sleep(nanoseconds: 380_000_000) // the shrink animation
+            guard !Task.isCancelled else { return }
+            self.panel?.orderOut(nil)
+            self.box.model = .empty
+        }
+    }
+
     func hide() {
-        BloodTextOverlay.shared.stopDrips()
+        if box.model.island != nil {
+            ParticleTextOverlay.shared.stopForming()
+            if box.islandOpen { closeIsland(after: 0) }
+            return
+        }
+        ParticleTextOverlay.shared.stopForming()
         panel?.orderOut(nil)
         panel?.alphaValue = 1
         box.liveContentHeight = 0
-        // Clears the words, so the next dictation never opens on old text.
-        if box.model != .empty { box.model = .empty }
     }
 
-    /// The words on the card melt and stream to where the text was typed.
+    /// The words on the card break up and fly to where the text was typed.
     /// Call right after the insert, before the card changes to "Done".
-    func pourText(_ text: String, into destination: CGRect) {
-        guard box.usesBlood, let panel, panel.isVisible else { return }
+    func sendText(_ text: String, into destination: CGRect) {
+        guard box.usesParticles, let panel, panel.isVisible else { return }
         let card = ScreenSpace.fromAppKit(panel.frame)
+        let visible = box.textArea(card)
         var words = box.shownWords.compactMap { word -> (text: String, frame: CGRect)? in
             guard let local = box.wordFrames[word.id] else { return nil }
             let frame = local.offsetBy(dx: card.minX, dy: card.minY)
             // Long dictations scroll; only what is on the card can pour out of it.
-            return card.contains(CGPoint(x: frame.midX, y: frame.midY)) ? (word.text, frame) : nil
+            return visible.contains(CGPoint(x: frame.midX, y: frame.midY)) ? (word.text, frame) : nil
         }
         if box.model.liveTranscript == nil || words.isEmpty {
-            // Mini window or a very short dictation: pour the text out of the card.
+            // Mini window or a very short dictation: the text comes out of the card.
             let line = String(text.prefix(40))
-            words = [(line, CGRect(x: card.minX + 14, y: card.midY - 9, width: card.width - 28, height: 18))]
+            let width = line.size(withAttributes: [.font: ParticleTextOverlay.font]).width
+            let y = box.model.island == nil ? card.midY - 9 : visible.minY + 4
+            words = [(line, CGRect(x: card.midX - width / 2, y: y, width: width, height: 18))]
         }
-        BloodTextOverlay.shared.fly(words: words, to: destination)
-        guard !box.isAtCursor else { return }
+        ParticleTextOverlay.shared.fly(words: words, to: destination, onDark: box.model.island != nil)
+        guard box.model.island == nil else { return }
         // Let the melting text leave before "Done" shows in the same place.
         panel.alphaValue = 0
         Task { @MainActor [weak panel] in
@@ -226,7 +240,7 @@ final class ListeningHUDController {
             observeContentHeightIfNeeded()
             return
         }
-        let p = NSPanel(
+        let p = UnconstrainedPanel(
             contentRect: NSRect(x: 0, y: 0, width: Self.minWidth, height: Self.compactHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -268,35 +282,18 @@ final class ListeningHUDController {
         return min(liveMaxHeight, max(liveMinHeight, total))
     }
 
-    static let cursorDropSize = CGSize(width: 22, height: 26)
-
-    /// First line of text on the caret line, growing down, or up at the screen's edge.
-    private static func cursorFrame(size: CGSize, caret: CGRect, hasLive: Bool) -> NSRect {
-        let line = ScreenSpace.toAppKit(caret)
-        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: line.minX, y: line.midY)) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? line
-        // Card padding: 14 pt beside the text, 12 pt above a 17 pt line.
-        var x = hasLive ? line.minX - 14 : line.minX - 4
-        var y = hasLive ? line.midY + 12 + 8.5 - size.height : line.midY - size.height / 2
-        x = max(visible.minX + 4, min(x, visible.maxX - size.width - 4))
-        y = max(visible.minY + 4, min(y, visible.maxY - size.height))
-        return NSRect(x: x, y: y, width: size.width, height: size.height)
-    }
-
     private func applyPanelSize(hasLive: Bool, animated: Bool) {
-        guard let panel, let screen = NSScreen.main else { return }
-        let atCursor = cursorRect
-        let idle = atCursor == nil ? CGSize(width: Self.minWidth, height: Self.compactHeight) : Self.cursorDropSize
-        let width = hasLive ? Self.liveWidth : idle.width
-        let height = hasLive ? Self.livePanelHeight(contentBody: box.liveContentHeight) : idle.height
+        // The island's window is sized once in `placeIsland`.
+        guard !isIsland, let panel, let screen = NSScreen.main else { return }
+        let width = hasLive ? Self.liveWidth : Self.minWidth
+        let height = hasLive
+            ? Self.livePanelHeight(contentBody: box.liveContentHeight)
+            : Self.compactHeight
 
         let visible = screen.visibleFrame
         let x = visible.midX - width / 2
         let y = visible.maxY - height - 10
-        var frame = NSRect(x: x, y: y, width: width, height: height)
-        if let atCursor {
-            frame = Self.cursorFrame(size: frame.size, caret: atCursor, hasLive: hasLive)
-        }
+        let frame = NSRect(x: x, y: y, width: width, height: height)
 
         // Never animate a width change (chrome ↔ live) — only smooth height growth.
         let widthJump = abs(panel.frame.width - width) > 1
@@ -327,8 +324,8 @@ struct ListeningBannerModel: Equatable {
     var showChrome: Bool
     /// Liquid Glass Clear / Tinted (macOS 26+).
     var glassStyle: LiquidGlassStyle
-    /// Sits on the caret line: no window chrome, just the words.
-    var atCursor = false
+    /// Set when drawn as an island at the notch.
+    var island: IslandMetrics?
 
     static let empty = ListeningBannerModel(
         phase: .ready,
@@ -348,9 +345,14 @@ final class ListeningBannerBox: ObservableObject {
     @Published var liveContentHeight: CGFloat = 0
     /// Polled by the listening waveform only — deliberately not @Published.
     var audioLevelProvider: (() -> Float)?
-    var isAtCursor = false
-    /// Words arrive as blood drops instead of fading in.
-    var usesBlood = false
+    @Published var islandOpen = false
+    /// Words scrolled above this (card points) are hidden behind the notch.
+    var textTop: CGFloat = 0
+    func textArea(_ card: CGRect) -> CGRect {
+        CGRect(x: card.minX, y: card.minY + textTop, width: card.width, height: card.height - textTop)
+    }
+    /// Words form from particles instead of fading in.
+    var usesParticles = false
     /// Words on the card and where they are (card points, y down). Read when the
     /// text pours out, so not @Published.
     var shownWords: [(id: Int, text: String)] = []
@@ -360,15 +362,15 @@ final class ListeningBannerBox: ObservableObject {
 
     func wordMoved(_ id: Int, to frame: CGRect) {
         wordFrames[id] = frame
-        guard usesBlood, let card = cardFrame?() else { return }
-        BloodTextOverlay.shared.move(id: id, to: CGPoint(x: card.minX + frame.minX, y: card.minY + frame.minY))
+        guard usesParticles, let card = cardFrame?() else { return }
+        ParticleTextOverlay.shared.move(id: id, to: CGPoint(x: card.minX + frame.minX, y: card.minY + frame.minY))
     }
 
-    func dripWord(_ id: Int, _ text: String) {
+    func formWord(_ id: Int, _ text: String) {
         guard let card = cardFrame?(), let frame = wordFrames[id] else { return }
         let onScreen = frame.offsetBy(dx: card.minX, dy: card.minY)
-        guard card.contains(CGPoint(x: onScreen.midX, y: onScreen.midY)) else { return }
-        BloodTextOverlay.shared.drip(id: id, word: text, frame: onScreen, card: card)
+        guard textArea(card).contains(CGPoint(x: onScreen.midX, y: onScreen.midY)) else { return }
+        ParticleTextOverlay.shared.form(id: id, word: text, frame: onScreen, card: card, onDark: model.island != nil)
     }
 }
 
@@ -393,6 +395,7 @@ private struct TranscriptWord: Identifiable, Equatable {
 
 struct ListeningBannerView: View {
     @ObservedObject var box: ListeningBannerBox
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Stable on-screen word list (never flash empty on rewrite).
     @State private var words: [TranscriptWord] = []
@@ -428,11 +431,10 @@ struct ListeningBannerView: View {
 
     var body: some View {
         Group {
-            if let live = model.liveTranscript, !live.isEmpty {
+            if let island = model.island {
+                islandCard(island)
+            } else if let live = model.liveTranscript, !live.isEmpty {
                 liveTranscriptCard
-            } else if model.atCursor {
-                ListeningDropView(levelProvider: { [weak box] in box?.audioLevelProvider?() ?? 0 })
-                    .accessibilityLabel("Listening")
             } else {
                 chromeCard
             }
@@ -458,9 +460,63 @@ struct ListeningBannerView: View {
         }
     }
 
+    // MARK: Island
+
+    private func islandCard(_ metrics: IslandMetrics) -> some View {
+        let hasText = !(model.liveTranscript ?? "").isEmpty
+        let open = box.islandOpen
+        let width = !open ? metrics.closedWidth : hasText ? IslandMetrics.openWidth : metrics.compactWidth
+        let height = metrics.notchHeight + (open && hasText ? liveCardHeight : 0)
+        let shape = IslandShape(bottomRadius: open && hasText ? 22 : 11)
+        return ZStack(alignment: .top) {
+            shape.fill(.black)
+            VStack(spacing: 0) {
+                // Left and right of the camera: am I heard, and for how long.
+                HStack {
+                    Group {
+                        if model.phase == .success {
+                            Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
+                        } else {
+                            ListeningWaveformView(barCount: 9, levelProvider: { [weak box] in
+                                box?.audioLevelProvider?() ?? 0
+                            })
+                        }
+                    }
+                    .frame(width: 36, height: 14)
+                    Spacer(minLength: metrics.notchWidth)
+                    Text(model.timerLabel ?? "")
+                        .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: metrics.notchHeight)
+                .opacity(open ? 1 : 0)
+                if hasText {
+                    liveTranscript.opacity(open ? 1 : 0)
+                }
+            }
+            .frame(width: width)
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .clipShape(shape)
+        .environment(\.colorScheme, .dark)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.78), value: width)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.82), value: height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
     // MARK: Live transcript (B&W, no Listening chrome)
 
     private var liveTranscriptCard: some View {
+        liveTranscript
+            .modifier(LiquidGlassSurface(
+                style: model.glassStyle,
+                shape: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            ))
+    }
+
+    private var liveTranscript: some View {
         // Fixed live width so wrap/measure never use the compact chrome width (180).
         let cardWidth = ListeningHUDController.liveWidth
 
@@ -513,7 +569,6 @@ struct ListeningBannerView: View {
             }
         }
         .frame(width: cardWidth, height: liveCardHeight, alignment: .topLeading)
-        .modifier(TranscriptSurface(atCursor: model.atCursor, style: model.glassStyle))
         // Height growth only after first line is stable (no springy first-frame).
         .animation(
             measuredContentHeight > Self.minCardHeight + 2
@@ -620,7 +675,7 @@ struct ListeningBannerView: View {
             let kept = Set(rebuilt.map(\.id))
             let unfinished = fadingIDs.intersection(kept)
             let dropped = Set(words.map(\.id)).subtracting(kept)
-            BloodTextOverlay.shared.cancel(ids: dropped)
+            ParticleTextOverlay.shared.cancel(ids: dropped)
             for id in dropped { box.wordFrames[id] = nil }
             fadingIDs.formIntersection(kept)
             fadingIDs.formUnion(brandNewIDs)
@@ -629,8 +684,8 @@ struct ListeningBannerView: View {
                 words = rebuilt
             }
             scrollToken &+= 1
-            if box.usesBlood {
-                await drip(rebuilt.filter { unfinished.contains($0.id) || brandNewIDs.contains($0.id) })
+            if box.usesParticles {
+                await form(rebuilt.filter { unfinished.contains($0.id) || brandNewIDs.contains($0.id) })
                 return
             }
             if !unfinished.isEmpty {
@@ -660,8 +715,8 @@ struct ListeningBannerView: View {
         }
     }
 
-    /// Pour new words in, left to right, and show each one as its drops settle.
-    private func drip(_ arriving: [TranscriptWord]) async {
+    /// Form new words left to right, and show each one as its particles settle.
+    private func form(_ arriving: [TranscriptWord]) async {
         // One layout pass, so the words have a place to land.
         try? await Task.sleep(nanoseconds: 24_000_000)
         // The whole update lands within about a third of a second, however long it is.
@@ -672,8 +727,8 @@ struct ListeningBannerView: View {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard fadingIDs.contains(word.id) else { return }
-                box.dripWord(word.id, word.text)
-                try? await Task.sleep(nanoseconds: UInt64(BloodTextOverlay.dripDuration * 1_000_000_000))
+                box.formWord(word.id, word.text)
+                try? await Task.sleep(nanoseconds: UInt64(ParticleTextOverlay.formDuration * 1_000_000_000))
                 withAnimation(.easeOut(duration: 0.12)) { _ = fadingIDs.remove(word.id) }
             }
         }
@@ -746,48 +801,44 @@ struct ListeningBannerView: View {
     }
 }
 
-/// The card's glass, or for "At the cursor" a plain patch that hides the field's
-/// placeholder text and nothing else.
-private struct TranscriptSurface: ViewModifier {
-    let atCursor: Bool
-    let style: LiquidGlassStyle
+// MARK: - Island
 
-    func body(content: Content) -> some View {
-        if atCursor {
-            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+struct IslandMetrics: Equatable {
+    static let openWidth: CGFloat = ListeningHUDController.liveWidth + 16
+
+    /// Zero on screens without a notch.
+    var notchWidth: CGFloat
+    var notchHeight: CGFloat
+
+    var closedWidth: CGFloat { max(notchWidth, 60) }
+    var compactWidth: CGFloat { notchWidth + 120 }
+
+    init(notchWidth: CGFloat, notchHeight: CGFloat) {
+        self.notchWidth = notchWidth
+        self.notchHeight = notchHeight
+    }
+
+    @MainActor init(screen: NSScreen) {
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            self.init(notchWidth: right.minX - left.maxX, notchHeight: screen.safeAreaInsets.top)
         } else {
-            content.modifier(LiquidGlassSurface(
-                style: style, shape: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            ))
+            self.init(notchWidth: 0, notchHeight: max(24, screen.frame.maxY - screen.visibleFrame.maxY))
         }
     }
 }
 
-/// One drop of blood at the caret that swells with the voice, until words arrive.
-private struct ListeningDropView: View {
-    let levelProvider: () -> Float
-    @State private var level = LevelHistory(count: 1)
+/// Flush with the top of the screen, round at the bottom, like the notch.
+private struct IslandShape: Shape {
+    var bottomRadius: CGFloat
+    var animatableData: CGFloat {
+        get { bottomRadius }
+        set { bottomRadius = newValue }
+    }
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            Canvas { context, size in
-                level.advance(to: timeline.date, every: 1.0 / 24.0) {
-                    CGFloat(min(1, pow(max(0, Double(levelProvider())) * 9, 0.65)))
-                }
-                let r = 3.2 + 3.6 * (level.displayed.first ?? 0)
-                let center = CGPoint(x: size.width / 2, y: size.height / 2 + 2)
-                var drop = Path()
-                drop.move(to: CGPoint(x: center.x, y: center.y - r * 2.1))
-                drop.addQuadCurve(to: CGPoint(x: center.x + r, y: center.y), control: CGPoint(x: center.x + r * 0.45, y: center.y - r))
-                drop.addArc(center: center, radius: r, startAngle: .zero, endAngle: .degrees(180), clockwise: false)
-                drop.addQuadCurve(to: CGPoint(x: center.x, y: center.y - r * 2.1), control: CGPoint(x: center.x - r * 0.45, y: center.y - r))
-                context.fill(drop, with: .color(Color(red: 0.80, green: 0.02, blue: 0.06)))
-                context.fill(
-                    Path(ellipseIn: CGRect(x: center.x - r * 0.5, y: center.y - r * 0.4, width: r * 0.4, height: r * 0.5)),
-                    with: .color(.white.opacity(0.55))
-                )
-            }
-        }
+    func path(in rect: CGRect) -> Path {
+        UnevenRoundedRectangle(
+            bottomLeadingRadius: bottomRadius, bottomTrailingRadius: bottomRadius, style: .continuous
+        ).path(in: rect)
     }
 }
 
@@ -799,14 +850,20 @@ private struct ListeningDropView: View {
 /// Drawn with one `Canvas` per frame: no per-bar views, no state writes,
 /// and the timeline pauses when the view leaves the screen.
 private struct ListeningWaveformView: View {
+    let barCount: Int
     let levelProvider: () -> Float
 
-    private static let barCount = 26
     private static let barWidth: CGFloat = 2.5
     private static let barSpacing: CGFloat = 1.5
     private static let sampleInterval: TimeInterval = 1.0 / 24.0
 
-    @State private var history = LevelHistory(count: barCount)
+    @State private var history: LevelHistory
+
+    init(barCount: Int = 26, levelProvider: @escaping () -> Float) {
+        self.barCount = barCount
+        self.levelProvider = levelProvider
+        _history = State(initialValue: LevelHistory(count: barCount))
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
@@ -816,7 +873,7 @@ private struct ListeningWaveformView: View {
                     let raw = max(0, Double(levelProvider()))
                     return CGFloat(min(1.0, pow(raw * 9.0, 0.65)))
                 }
-                let total = CGFloat(Self.barCount) * (Self.barWidth + Self.barSpacing) - Self.barSpacing
+                let total = CGFloat(barCount) * (Self.barWidth + Self.barSpacing) - Self.barSpacing
                 var x = (size.width - total) / 2
                 let shading = GraphicsContext.Shading.color(.primary.opacity(0.85))
                 for level in history.displayed {
@@ -878,9 +935,9 @@ private struct TranscriptFlowView: View {
                 Text(word.text)
                     .font(.system(size: 14, weight: .medium, design: .rounded))
                     .foregroundStyle(Color.primary)
-                    .opacity(isFading ? (box.usesBlood ? 0 : 0.18) : 1.0)
-                    .offset(y: isFading && !box.usesBlood ? 4 : 0)
-                    .blur(radius: isFading && !box.usesBlood ? 0.5 : 0)
+                    .opacity(isFading ? (box.usesParticles ? 0 : 0.18) : 1.0)
+                    .offset(y: isFading && !box.usesParticles ? 4 : 0)
+                    .blur(radius: isFading && !box.usesParticles ? 0.5 : 0)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                         box.wordMoved(word.id, to: frame)
                     }

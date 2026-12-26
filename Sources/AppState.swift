@@ -174,8 +174,8 @@ final class AppState {
     var liquidGlassStyle: LiquidGlassStyle = .clear
     /// Live draft while mic is open (only applies when recording window is Classic).
     var livePartialsEnabled = true
-    /// Words drip into the recording window and pour into the text field.
-    var bloodTextEnabled = UserDefaults.standard.object(forKey: AppState.bloodTextKey) as? Bool ?? true
+    /// Words form from particles in the recording window and fly to the text cursor.
+    var particleTextEnabled = UserDefaults.standard.object(forKey: AppState.particleTextKey) as? Bool ?? true
     /// First-run setup checklist until the user dismisses it.
     var showOnboarding = false
     /// Connected microphones (refreshed when Settings opens).
@@ -275,7 +275,7 @@ final class AppState {
     private static let listeningHUDKey = "listeningHUDEnabled"
     private static let recordingWindowStyleKey = "recordingWindowStyle"
     private static let liquidGlassStyleKey = "liquidGlassStyle"
-    private static let bloodTextKey = "bloodTextEnabled"
+    private static let particleTextKey = "particleTextEnabled"
     private static let livePartialsEnabledKey = "livePartialsEnabled"
     private static let onboardingCompletedKey = "hasCompletedOnboarding"
     private static let inputDeviceUIDKey = "inputDeviceUID"
@@ -1270,9 +1270,9 @@ final class AppState {
         ListeningHUDController.shared.sync(with: self)
     }
 
-    func setBloodTextEnabled(_ enabled: Bool) {
-        bloodTextEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.bloodTextKey)
+    func setParticleTextEnabled(_ enabled: Bool) {
+        particleTextEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.particleTextKey)
     }
 
     func setLivePartialsEnabled(_ enabled: Bool) {
@@ -1451,11 +1451,8 @@ final class AppState {
         setPhase(.listening, detail: dictationMode == .hold
                  ? "Listening… release to stop"
                  : "Listening… press again to stop")
-        if recordingWindowStyle == .cursor || (bloodTextEnabled && recordingWindowStyle != .none) {
-            let justAsked = CursorReporting.shared.prepareFrontApp()
-            if recordingWindowStyle == .cursor {
-                ListeningHUDController.shared.findCursor(for: self, patient: justAsked)
-            }
+        if particleTextEnabled, recordingWindowStyle != .none {
+            CursorReporting.shared.prepareFrontApp()
         }
         startElapsedTimer()
 
@@ -1740,8 +1737,8 @@ final class AppState {
         recordingSession += 1
         let finishSession = recordingSession
         let releasedAt = Date()
-        // Found while the model works, so the pour effect never delays the text.
-        let target = bloodTextEnabled && recordingWindowStyle != .none
+        // Found while the model works, so the animation never delays the text.
+        let target = particleTextEnabled && recordingWindowStyle != .none
             ? Task.detached(priority: .userInitiated) { CaretLocator.locate() } : nil
         // A new dictation may start while this one finalizes; leave its HUD,
         // phase and live draft alone.
@@ -1913,7 +1910,7 @@ final class AppState {
                 if !superseded() {
                     let words = UsageStats.wordCount(in: processed)
                     if insertionMode != .clipboard, let destination = await target?.value, !superseded() {
-                        ListeningHUDController.shared.pourText(processed, into: destination)
+                        ListeningHUDController.shared.sendText(processed, into: destination)
                     }
                     guard !superseded() else { break }
                     setPhase(.success, detail: Self.formatSuccessDetail(words: words, sttLatency: sttLatency))

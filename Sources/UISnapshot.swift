@@ -81,7 +81,7 @@ enum UISnapshot {
 }
 
 /// `MacWispr --render-ui <dir> --hud-demo` plays the recording window with scripted text over a
-/// plain backdrop, then quits. For looking at the blood text without dictating.
+/// plain backdrop, then quits. For looking at the particle text without dictating.
 @MainActor
 enum HUDDemo {
     static let flag = "--hud-demo"
@@ -91,8 +91,8 @@ enum HUDDemo {
         guard let screen = NSScreen.main else { exit(1) }
         let size = CGSize(width: 760, height: 460)
         let visible = screen.visibleFrame
-        let backdrop = NSPanel(
-            contentRect: NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height,
+        let backdrop = UnconstrainedPanel(
+            contentRect: NSRect(x: visible.midX - size.width / 2, y: screen.frame.maxY - size.height,
                                 width: size.width, height: size.height),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
         )
@@ -104,7 +104,7 @@ enum HUDDemo {
         field.font = .systemFont(ofSize: 14)
         field.placeholderString = "Message the team"
         backdrop.contentView?.addSubview(field)
-        backdrop.level = .floating
+        backdrop.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
         backdrop.orderFrontRegardless()
         let origin = ScreenSpace.fromAppKit(backdrop.frame).origin
         print("region \(Int(origin.x)),\(Int(origin.y)),\(Int(size.width)),\(Int(size.height))")
@@ -119,16 +119,12 @@ enum HUDDemo {
             let pause = { (seconds: Double) in try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
             await pause(1.0)
             let target = ScreenSpace.fromAppKit(backdrop.convertToScreen(field.frame)).insetBy(dx: 6, dy: 4)
-            let atCursor = CommandLine.arguments.contains("--at-cursor")
-            state.recordingWindowStyle = atCursor ? .cursor : .classic
-            ListeningHUDController.shared.placeAtCursor(atCursor ? target : nil)
+            state.recordingWindowStyle = CommandLine.arguments.contains("--classic") ? .classic : .island
             state.listeningHUDEnabled = true
-            state.bloodTextEnabled = true
+            state.particleTextEnabled = true
             state.dictationPhase = .listening
-            if atCursor {
-                ListeningHUDController.shared.sync(with: state)
-                await pause(0.5)
-            }
+            ListeningHUDController.shared.sync(with: state)
+            await pause(0.8)
             for draft in drafts {
                 state.currentTranscription = draft
                 ListeningHUDController.shared.sync(with: state)
@@ -136,7 +132,7 @@ enum HUDDemo {
             }
             await pause(0.7)
             field.stringValue = drafts[3]
-            ListeningHUDController.shared.pourText(
+            ListeningHUDController.shared.sendText(
                 drafts[3], into: target)
             state.dictationPhase = .success
             state.phaseDetail = "17 words · 91 ms"

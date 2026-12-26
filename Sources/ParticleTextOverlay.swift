@@ -2,21 +2,21 @@ import AppKit
 import Metal
 import QuartzCore
 
-/// Blood-drip text for the recording window.
+/// Particle text for the recording window.
 ///
-/// - `drip`: drops fall from the menu bar and pool into the shape of a new word.
-/// - `fly`: the finished text melts and streams into the text field being typed in.
+/// - `form`: particles gather into the shape of a new word.
+/// - `fly`: the finished text breaks up and streams to the text cursor.
 ///
 /// One click-through panel with a small Metal layer. Motion is a closed-form
 /// function of time in the vertex shader, so the CPU only uploads a word once.
 /// The panel, layer and display link exist only while something is moving.
 @MainActor
-final class BloodTextOverlay: NSObject {
-    static let shared = BloodTextOverlay()
+final class ParticleTextOverlay: NSObject {
+    static let shared = ParticleTextOverlay()
 
-    /// Drop start to readable word. The real text is revealed at this point.
-    static let dripDuration: TimeInterval = 0.42
-    private static let dripFade: TimeInterval = 0.24
+    /// First particle to readable word. The real text is revealed at this point.
+    static let formDuration: TimeInterval = 0.42
+    private static let formFade: TimeInterval = 0.24
     private static let flightDuration: TimeInterval = 0.78
     private static let maxFlightParticles = 7_000
 
@@ -38,6 +38,7 @@ final class BloodTextOverlay: NSObject {
     /// Matches `Group` in the shader.
     private struct GroupUniforms {
         var textColor: SIMD4<Float>
+        var accent: SIMD4<Float>
         var viewport: SIMD2<Float>
         var origin: SIMD2<Float>
         var time: Float
@@ -53,6 +54,8 @@ final class BloodTextOverlay: NSObject {
         var duration: TimeInterval
         var fade: TimeInterval
         var isFlight: Bool
+        /// On the black island, whatever the system appearance.
+        var onDark: Bool
         /// Top-left of the word, screen points with y down. Follows the layout.
         var origin: CGPoint
     }
@@ -78,42 +81,31 @@ final class BloodTextOverlay: NSObject {
 
     // MARK: Effects
 
-    /// Drops that pool into `word`. `frame` and `card` are screen points, y down.
-    func drip(id: Int, word: String, frame: CGRect, card: CGRect) {
+    /// Particles that gather into `word`. Frames are screen points, y down.
+    func form(id: Int, word: String, frame: CGRect, card: CGRect, onDark: Bool) {
         guard let renderer, groups[id] == nil else { return }
         let points = Self.glyphPoints(word, limit: 260)
         guard !points.isEmpty else { return }
-        let top = Float(card.minY - 9 - frame.minY)
-        // A few uneven threads per word, each running at its own pace.
-        var threads: [(x: Float, delay: Float)] = []
-        var x = Float.random(in: 0...5)
-        let width = Float(points.map(\.x).max() ?? 0)
-        repeat {
-            threads.append((x, .random(in: 0...0.10)))
-            x += .random(in: 6...17)
-        } while x < width
         let particles = points.map { p -> Particle in
             let x = Float(p.x), y = Float(p.y)
-            let thread = threads.min { abs($0.x - x) < abs($1.x - x) }!
-            // Most of a thread falls as one drop; the rest trails behind it.
-            let trail = pow(Float.random(in: 0...1), 2.5) * 0.09
+            let angle = Float.random(in: 0...(2 * .pi)), distance = 5 + 15 * sqrt(Float.random(in: 0...1))
             return Particle(
-                start: [thread.x + .random(in: -0.8...0.8), top + .random(in: -1.5...1.5)],
+                start: [x + cos(angle) * distance, y + sin(angle) * distance * 0.6],
                 target: [x, y],
                 seed: [.random(in: 0...1), .random(in: 0...1)],
-                delay: thread.delay + trail,
+                delay: .random(in: 0...0.12),
                 size: 1.25
             )
         }
         guard let buffer = Self.buffer(particles, renderer.device) else { return }
         groups[id] = Group(
             buffer: buffer, count: particles.count, startedAt: CACurrentMediaTime(),
-            duration: Self.dripDuration, fade: Self.dripFade, isFlight: false, origin: frame.origin
+            duration: Self.formDuration, fade: Self.formFade, isFlight: false, onDark: onDark, origin: frame.origin
         )
         show(covering: card.insetBy(dx: -12, dy: -14))
     }
 
-    /// Keep falling drops aimed at a word that the layout moved.
+    /// Keep particles aimed at a word that the layout moved.
     func move(id: Int, to origin: CGPoint) {
         groups[id]?.origin = origin
     }
@@ -122,8 +114,8 @@ final class BloodTextOverlay: NSObject {
         for id in ids { groups[id] = nil }
     }
 
-    /// Melt `words` and pour them into `destination` (screen points, y down).
-    func fly(words: [(text: String, frame: CGRect)], to destination: CGRect) {
+    /// Break up `words` and send them to `destination` (screen points, y down).
+    func fly(words: [(text: String, frame: CGRect)], to destination: CGRect, onDark: Bool) {
         guard let renderer, !words.isEmpty else { return }
         let sources = words.flatMap { word in
             Self.glyphPoints(word.text, limit: 260).map {
@@ -153,12 +145,12 @@ final class BloodTextOverlay: NSObject {
         flightKey -= 1
         groups[flightKey] = Group(
             buffer: buffer, count: particles.count, startedAt: CACurrentMediaTime(),
-            duration: Self.flightDuration, fade: 0, isFlight: true, origin: .zero
+            duration: Self.flightDuration, fade: 0, isFlight: true, onDark: onDark, origin: .zero
         )
         show(covering: bounds.union(destination).insetBy(dx: -60, dy: -60))
     }
 
-    func stopDrips() {
+    func stopForming() {
         groups = groups.filter { $0.value.isFlight }
         if groups.isEmpty { tearDown() }
     }
@@ -221,7 +213,7 @@ final class BloodTextOverlay: NSObject {
     private static func makePanel() -> NSPanel {
         let p = UnconstrainedPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
-        p.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -254,10 +246,13 @@ final class BloodTextOverlay: NSObject {
         encoder.setRenderPipelineState(renderer.pipeline)
 
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let text: SIMD4<Float> = dark ? [1, 1, 1, 0.88] : [0, 0, 0, 0.86]
+        let tint = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        let accent: SIMD4<Float> = [Float(tint.redComponent), Float(tint.greenComponent), Float(tint.blueComponent), 1]
         for group in groups.values {
+            let text: SIMD4<Float> = dark || group.onDark ? [1, 1, 1, 0.88] : [0, 0, 0, 0.86]
             var uniforms = GroupUniforms(
                 textColor: text,
+                accent: accent,
                 viewport: [Float(area.width), Float(area.height)],
                 origin: [Float(group.origin.x - area.minX), Float(group.origin.y - area.minY)],
                 time: Float(now - group.startedAt),
@@ -316,8 +311,8 @@ final class BloodTextOverlay: NSObject {
         do {
             let library = try device.makeLibrary(source: shader, options: nil)
             let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library.makeFunction(name: "bloodVertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "bloodFragment")
+            descriptor.vertexFunction = library.makeFunction(name: "particleVertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "particleFragment")
             let color = descriptor.colorAttachments[0]!
             color.pixelFormat = .bgra8Unorm
             color.isBlendingEnabled = true // premultiplied alpha
@@ -328,7 +323,7 @@ final class BloodTextOverlay: NSObject {
             return Renderer(device: device, queue: queue,
                             pipeline: try device.makeRenderPipelineState(descriptor: descriptor))
         } catch {
-            NSLog("MacWispr: blood text unavailable: %@", error.localizedDescription)
+            NSLog("MacWispr: particle text unavailable: %@", error.localizedDescription)
             return nil
         }
     }
@@ -339,20 +334,18 @@ final class BloodTextOverlay: NSObject {
 
     struct Particle { float2 start; float2 target; float2 seed; float delay; float size; };
     struct Group {
-        float4 textColor; float2 viewport; float2 origin;
+        float4 textColor; float4 accent; float2 viewport; float2 origin;
         float time; float duration; float fade; float isFlight;
     };
     struct Out { float4 position [[position]]; float2 uv; float4 color; float shine; };
 
-    // Fall with gravity, hit the glyph, then settle with a small wobble.
-    static float2 dripAt(Particle p, float t) {
-        float fall = clamp(t / 0.72, 0.0, 1.0);
-        float settle = clamp((t - 0.55) / 0.45, 0.0, 1.0);
-        float2 at;
-        at.y = mix(p.start.y, p.target.y, fall * fall);
-        at.x = mix(p.start.x, p.target.x, smoothstep(0.0, 1.0, settle));
-        at.y += sin(settle * 3.14159) * (p.seed.x - 0.3) * 3.0;
-        return at;
+    // Swirl in from around the word and settle on the glyph.
+    static float2 formAt(Particle p, float t) {
+        float e = 1.0 - pow(1.0 - t, 3.0);
+        float2 from = p.start - p.target;
+        float turn = (1.0 - e) * (p.seed.x - 0.5) * 2.4;
+        float2 swirl = float2(from.x * cos(turn) - from.y * sin(turn), from.x * sin(turn) + from.y * cos(turn));
+        return p.target + swirl * (1.0 - e);
     }
 
     // Sag, then stream along a curve into the text field.
@@ -371,7 +364,7 @@ final class BloodTextOverlay: NSObject {
         return u*u*u * p.start + 3.0*u*u*e * sag + 3.0*u*e*e * bend + e*e*e * p.target;
     }
 
-    vertex Out bloodVertex(uint v [[vertex_id]], uint i [[instance_id]],
+    vertex Out particleVertex(uint v [[vertex_id]], uint i [[instance_id]],
                            const device Particle *particles [[buffer(0)]],
                            constant Group &g [[buffer(1)]]) {
         Particle p = particles[i];
@@ -379,26 +372,27 @@ final class BloodTextOverlay: NSObject {
         float span = max(g.duration - (flight ? 0.32 : 0.19), 0.01);
         float t = clamp((g.time - p.delay) / span, 0.0, 1.0);
         float before = max(t - 0.05, 0.0);
-        float2 at = flight ? flyAt(p, t) : dripAt(p, t);
-        float2 velocity = at - (flight ? flyAt(p, before) : dripAt(p, before));
+        float2 at = flight ? flyAt(p, t) : formAt(p, t);
+        float2 velocity = at - (flight ? flyAt(p, before) : formAt(p, before));
 
-        float3 fresh = float3(0.93, 0.05, 0.08), deep = float3(0.52, 0.0, 0.04);
-        float3 blood = mix(deep, fresh, p.seed.y);
+        // Shades of the accent colour, so it shows on light and dark pages.
+        float3 tint = mix(g.accent.rgb * 0.72, mix(g.accent.rgb, float3(1.0), 0.28), p.seed.y);
         float ink, alpha, size;
         if (flight) {
-            ink = 1.0 - smoothstep(0.0, 0.22, t);
+            // Everything takes the tint at once: the card behind the text is leaving.
+            ink = (1.0 - smoothstep(0.0, 0.22, t)) * (1.0 - smoothstep(0.02, 0.14, g.time));
             alpha = 1.0 - smoothstep(0.86, 1.0, t);
-            // Mostly fine spray with a few heavy drops.
+            // Mostly fine spray with a few heavy ones.
             float heavy = pow(fract(p.seed.y * 7.31 + p.seed.x * 3.7), 7.0);
             size = p.size * (1.0 + sin(t * 3.14159) * (0.25 + 2.6 * heavy));
         } else {
             ink = smoothstep(0.78, 1.0, t);
-            alpha = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.4, 1.0, (g.time - g.duration) / max(g.fade, 0.001)));
-            size = p.size * mix(1.9 + p.seed.x * 0.7, 1.0, smoothstep(0.55, 0.9, t));
+            alpha = smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(0.4, 1.0, (g.time - g.duration) / max(g.fade, 0.001)));
+            size = p.size * mix(1.3 + p.seed.x * 0.5, 1.0, smoothstep(0.55, 0.9, t));
         }
         alpha *= mix(1.0, g.textColor.a, ink);
 
-        // Stretch along the motion so fast drops look like drops.
+        // Stretch along the motion.
         float speed = length(velocity);
         float2 along = speed > 0.01 ? velocity / speed : float2(0.0, 1.0);
         float2 across = float2(-along.y, along.x);
@@ -410,22 +404,22 @@ final class BloodTextOverlay: NSObject {
         out.position = float4(pixel.x / g.viewport.x * 2.0 - 1.0, 1.0 - pixel.y / g.viewport.y * 2.0, 0.0, 1.0);
         out.uv = corner;
         out.shine = (1.0 - ink) * smoothstep(1.8, 3.2, size);
-        out.color = float4(mix(blood, g.textColor.rgb, ink), alpha);
+        out.color = float4(mix(tint, g.textColor.rgb, ink), alpha);
         return out;
     }
 
-    fragment float4 bloodFragment(Out in [[stage_in]]) {
+    fragment float4 particleFragment(Out in [[stage_in]]) {
         float a = in.color.a * (1.0 - smoothstep(0.55, 1.0, length(in.uv)));
-        // A wet highlight on drops big enough to show one.
+        // A highlight on particles big enough to show one.
         float spot = 1.0 - smoothstep(0.0, 0.38, length(in.uv - float2(-0.28, -0.30)));
-        float3 rgb = mix(in.color.rgb, float3(1.0, 0.72, 0.70), spot * in.shine * 0.6);
+        float3 rgb = mix(in.color.rgb, float3(1.0), spot * in.shine * 0.6);
         return float4(rgb * a, a);
     }
     """
 }
 
-/// AppKit moves windows out from under the menu bar, which would shift every drop.
-private final class UnconstrainedPanel: NSPanel {
+/// AppKit moves windows out from under the menu bar, which would shift every particle.
+final class UnconstrainedPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 

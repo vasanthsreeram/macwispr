@@ -65,7 +65,7 @@ Removing the routes rolls a site back to its last Pages deployment. Do not deplo
 | `ASRModelSize.swift` | On-device model catalog (Qwen + Parakeet) + RAM default |
 | `HotkeyManager.swift` | CGEvent tap + Carbon hotkey + NSEvent backup |
 | `TranscriptionEngine.swift` | Local **Qwen3ASR** (MLX) + **ParakeetASR** (Core ML) actor |
-| `BloodTextOverlay.swift` / `CaretLocator.swift` | Blood text: words drip into the HUD, then pour into the text field (Metal, runs only while moving; reads caret position, never field contents). Preview: `MacWispr --render-ui <dir> --hud-demo` |
+| `ParticleTextOverlay.swift` / `CaretLocator.swift` | Particle text (optional): words form in the HUD, then fly to the text cursor (Metal, runs only while moving; reads caret position, never field contents). Preview: `MacWispr --render-ui <dir> --hud-demo` |
 | `ListeningHUDController.swift` | Optional banner under menu bar (Listening / Done + STT latency) |
 | `FeedbackSounds.swift` | Configurable system-sound chimes + volume |
 | `Telemetry.swift` | Opt-in PostHog batch client (whitelisted events only) |
@@ -184,7 +184,7 @@ See `docs/CI.md`, `docs/SPARKLE.md`, and `docs/context/SIGNING.md`.
 
 - Commit `.env.signing`, `.signing/`, private Sparkle keys, or `dist/`
 - Force-push `main` or rewrite published release tags without explicit user request
-- Reintroduce a fake Dynamic Island / notch overlay as “system integration”
+- Draw anything over the user's text field while they dictate (tried and rejected, Dec 2026). Live words belong in the recording window: the notch **Island** style (Vas asked for it, Dec 2026), Classic or Mini
 - Send transcript content through telemetry
 - Full rewrite in Rust / Zig / Bun / JS unless explicitly requested (see [LANGUAGE_STACK.md](docs/context/LANGUAGE_STACK.md))
 - Merge **`feat/native-lfm-polish`** into a **1.2.3** or **1.2.4-beta** cut (LFM fine-tune stays on that branch)

@@ -107,22 +107,17 @@ final class CursorReporting {
         "org.chromium.Chromium", "com.openai.atlas", "ai.perplexity.comet",
     ]
     private var enabled: [pid_t: String] = [:]
-    private var askedAt: [pid_t: Date] = [:]
     private var observers: [NSObjectProtocol] = []
 
-    /// Call as dictation starts. True if the front app was only just asked, so its
-    /// text field may take a few seconds to appear.
-    func prepareFrontApp() -> Bool {
+    /// Call as dictation starts.
+    func prepareFrontApp() {
         watch()
-        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
-        if enable(app), let id = app.bundleIdentifier {
-            var known = UserDefaults.standard.stringArray(forKey: Self.key) ?? []
-            if !known.contains(id) {
-                known.append(id)
-                UserDefaults.standard.set(known, forKey: Self.key)
-            }
-        }
-        return askedAt[app.processIdentifier].map { Date().timeIntervalSince($0) < 4 } ?? false
+        guard let app = NSWorkspace.shared.frontmostApplication, enable(app), let id = app.bundleIdentifier
+        else { return }
+        var known = UserDefaults.standard.stringArray(forKey: Self.key) ?? []
+        guard !known.contains(id) else { return }
+        known.append(id)
+        UserDefaults.standard.set(known, forKey: Self.key)
     }
 
     /// Get apps the user has dictated in ready as they come to the front.
@@ -163,12 +158,10 @@ final class CursorReporting {
             // Chromium answers "not implemented" and does it anyway.
             set("AXEnhancedUserInterface", true, pid)
             enabled[pid] = "AXEnhancedUserInterface"
-            askedAt[pid] = Date()
             return true
         }
         guard set("AXManualAccessibility", true, pid) == .success else { return false }
         enabled[pid] = "AXManualAccessibility"
-        askedAt[pid] = Date()
         return true
     }
 
