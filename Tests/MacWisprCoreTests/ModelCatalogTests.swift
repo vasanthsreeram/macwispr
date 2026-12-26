@@ -2,20 +2,28 @@ import XCTest
 @testable import MacWisprCore
 
 final class ModelCatalogTests: XCTestCase {
-    func testOnlyParakeetReduxIsOffered() {
-        XCTAssertEqual(ModelCatalog.available, ["Parakeet-Redux"])
-        XCTAssertEqual(ModelCatalog.defaultModelID, "Parakeet-Redux")
-        XCTAssertEqual(ModelCatalog.shippedRepoID, "moondream/parakeet-redux")
-        XCTAssertEqual(ModelCatalog.shippedDisplayName, "Parakeet Redux")
+    func testCohereIsOfferedAndDefaultFromMacOS15() {
+        XCTAssertEqual(ModelCatalog.available(macOSMajor: 15), ["Cohere-Nano", "Parakeet-Redux"])
+        XCTAssertEqual(ModelCatalog.defaultModelID(macOSMajor: 26), "Cohere-Nano")
     }
 
-    func testOldSelectionsMigrateToRedux() {
+    func testMacOS14OnlyGetsRedux() {
+        XCTAssertEqual(ModelCatalog.available(macOSMajor: 14), ["Parakeet-Redux"])
+        // e.g. preferences copied from a newer Mac
+        XCTAssertEqual(ModelCatalog.migrate(savedModelID: "Cohere-Nano", macOSMajor: 14), "Parakeet-Redux")
+    }
+
+    func testUpdatingKeepsRedux() {
+        XCTAssertEqual(ModelCatalog.migrate(savedModelID: "Parakeet-Redux", macOSMajor: 26), "Parakeet-Redux")
+    }
+
+    func testRetiredSelectionsGetTheDefault() {
         // Raw values saved by earlier builds (Qwen 0.6B / 1.7B, Parakeet v3 INT4 / INT8).
         for legacy in ["0.6B", "1.7B", "Parakeet-INT4", "Parakeet-INT8", "garbage", ""] {
-            XCTAssertEqual(ModelCatalog.migrate(savedModelID: legacy), "Parakeet-Redux", legacy)
+            XCTAssertEqual(ModelCatalog.migrate(savedModelID: legacy, macOSMajor: 15), "Cohere-Nano", legacy)
+            XCTAssertEqual(ModelCatalog.migrate(savedModelID: legacy, macOSMajor: 14), "Parakeet-Redux", legacy)
         }
-        XCTAssertEqual(ModelCatalog.migrate(savedModelID: nil), "Parakeet-Redux")
-        XCTAssertEqual(ModelCatalog.migrate(savedModelID: "Parakeet-Redux"), "Parakeet-Redux")
+        XCTAssertEqual(ModelCatalog.migrate(savedModelID: nil, macOSMajor: 15), "Cohere-Nano")
     }
 
     func testSidebarPanes() {
@@ -43,10 +51,22 @@ final class PhotonSetupPlanTests: XCTestCase {
         let install = plan.steps[1]
         XCTAssertEqual(Array(install.arguments.prefix(2)), ["pip", "install"])
         XCTAssertTrue(install.arguments.contains("moondream==2.6.1"))
-        XCTAssertTrue(install.arguments.contains("torch<2.15"))
+        XCTAssertTrue(PhotonSetupPlan.packages.allSatisfy { $0.contains("==") }, "every package is pinned exactly")
+        XCTAssertTrue(install.arguments.contains("tokenizers==0.23.3"))
         XCTAssertEqual(install.environment["UV_PYTHON_INSTALL_DIR"], "/tmp/mw-photon-root/python")
         XCTAssertEqual(install.environment["UV_CACHE_DIR"], "/tmp/mw-photon-root/uv-cache")
         XCTAssertEqual(plan.venvPython.path, "/tmp/mw-photon-root/venv/bin/python")
+    }
+
+    func testOlderRuntimeIsKeptOnlyWhenItWorks() {
+        func site(torch: String, tokenizers: String) -> [String] {
+            ["moondream-2.6.1.dist-info", "kestrel-0.9.1.dist-info",
+             "torch-\(torch).dist-info", "tokenizers-\(tokenizers).dist-info", "torch_c_dlpack_ext-0.1.5.dist-info"]
+        }
+        XCTAssertTrue(PhotonSetupPlan.isCompatible(sitePackages: site(torch: "2.14.1", tokenizers: "0.23.3")))
+        XCTAssertFalse(PhotonSetupPlan.isCompatible(sitePackages: site(torch: "2.15.0", tokenizers: "0.23.3")))
+        XCTAssertFalse(PhotonSetupPlan.isCompatible(sitePackages: site(torch: "2.14.1", tokenizers: "1.0.1")))
+        XCTAssertFalse(PhotonSetupPlan.isCompatible(sitePackages: []))
     }
 
     func testFallsBackToPipWithoutUV() throws {

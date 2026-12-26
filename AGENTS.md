@@ -15,13 +15,17 @@ and are prereleases, preserving macOS Latest and the Sparkle appcast. Ship from 
 after Windows verification. The website's `DOWNLOADS` binding serves installers from
 the existing `macwispr-downloads` R2 bucket.
 
-**Deploy this legacy Pages site from `website/`** so Wrangler compiles its `functions/`
-directory: `cd website && wrangler pages deploy . --project-name=fuckwisprflow --branch=main`.
-Running `wrangler pages deploy website` from the repo root omits the download function;
-download URLs then return HTML. Verify actual download bytes and MIME types after deploying.
-The `cf` CLI supports R2 uploads but requires Wrangler for this legacy Pages project.
+**Both sites run on Workers and deploy together with `cf`** (no Wrangler login needed):
+`cd website-worker && ./deploy.sh`. One script and config (`cloudflare.config.ts`) serves
+fuckwisprflow.com from `website/` and macwispr.lintlabs.org + macwispr.lintware.com from
+`website-macwispr/`, plus `/download/*` from the `macwispr-downloads` R2 bucket. `deploy.sh` stops
+if the two sites link different versions or a file that is not in R2 yet, so upload first.
+The domains reach the Workers through routes; their DNS still points at the old Pages projects
+`fuckwisprflow` and `macwispr`. **Keep those projects**: deleting them breaks the DNS target.
+Removing the routes rolls a site back to its last Pages deployment. Do not deploy to Pages.
 
-- **1.3.0+: one model, nothing to configure** — Moondream **Parakeet Redux** via the Photon
+- **1.4.0: two on-device models** — **Cohere Nano** (in process, mlx-asm engine, macOS 15+, default for new installs) and Parakeet Redux. See [RELEASE_1.4.0.md](docs/context/RELEASE_1.4.0.md). Show errors only through `UserNotice`.
+- **1.3.0: one model, nothing to configure** — Moondream **Parakeet Redux** via the Photon
   runtime (Python sidecar, installed on first launch by the bundled `uv`). See
   [RELEASE_1.3.0.md](docs/context/RELEASE_1.3.0.md). Qwen / Parakeet v3 / cloud code paths
   remain in the source but are not reachable from the UI.
@@ -43,8 +47,8 @@ The `cf` CLI supports R2 uploads but requires Wrangler for this legacy Pages pro
 |------|------|
 | `Sources/` | Swift app (SwiftPM product `MacWispr`) |
 | `scripts/` | build, sign, DMG, release, install |
-| `website/` | Marketing (edgy) + **Sparkle appcast** (Cloudflare Pages `fuckwisprflow`) |
-| `website-macwispr/` | Soft product site (Cloudflare Pages `macwispr` → `macwispr.lintware.com`) |
+| `website/` | Marketing (edgy) + **Sparkle appcast** (Cloudflare Worker `fuckwisprflow-site`) |
+| `website-macwispr/` | Soft product site (Cloudflare Worker `macwispr-site`) |
 | `docs/` | GitHub Pages product page + agent context |
 | `docs/context/` | Architecture, language/stack choice, signing, known issues (agent-oriented) |
 | `docs/context/POLISH_TRAINING.md` | On-device **polish** SFT log (Qwen3.5 Base, two-pass data, metrics) — R&D |
@@ -61,6 +65,7 @@ The `cf` CLI supports R2 uploads but requires Wrangler for this legacy Pages pro
 | `ASRModelSize.swift` | On-device model catalog (Qwen + Parakeet) + RAM default |
 | `HotkeyManager.swift` | CGEvent tap + Carbon hotkey + NSEvent backup |
 | `TranscriptionEngine.swift` | Local **Qwen3ASR** (MLX) + **ParakeetASR** (Core ML) actor |
+| `ParticleTextOverlay.swift` / `CaretLocator.swift` | Particle text (optional): words form in the HUD, then fly to the text cursor (Metal, runs only while moving; reads caret position, never field contents). Preview: `MacWispr --render-ui <dir> --hud-demo` |
 | `ListeningHUDController.swift` | Optional banner under menu bar (Listening / Done + STT latency) |
 | `FeedbackSounds.swift` | Configurable system-sound chimes + volume |
 | `Telemetry.swift` | Opt-in PostHog batch client (whitelisted events only) |
@@ -179,7 +184,7 @@ See `docs/CI.md`, `docs/SPARKLE.md`, and `docs/context/SIGNING.md`.
 
 - Commit `.env.signing`, `.signing/`, private Sparkle keys, or `dist/`
 - Force-push `main` or rewrite published release tags without explicit user request
-- Reintroduce a fake Dynamic Island / notch overlay as “system integration”
+- Draw anything over the user's text field while they dictate (tried and rejected, Dec 2026). Live words belong in the recording window: the notch **Island** style (Vas asked for it, Dec 2026), Classic or Mini
 - Send transcript content through telemetry
 - Full rewrite in Rust / Zig / Bun / JS unless explicitly requested (see [LANGUAGE_STACK.md](docs/context/LANGUAGE_STACK.md))
 - Merge **`feat/native-lfm-polish`** into a **1.2.3** or **1.2.4-beta** cut (LFM fine-tune stays on that branch)

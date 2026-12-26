@@ -25,7 +25,7 @@ final class PhotonSidecar: @unchecked Sendable {
         }
     }
 
-    static let modelId = ModelCatalog.shippedRepoID
+    static let modelId = ModelCatalog.reduxRepoID
 
     static var rootDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -75,8 +75,16 @@ final class PhotonSidecar: @unchecked Sendable {
     }
 
     static var isInstalled: Bool {
-        FileManager.default.isExecutableFile(atPath: venvPython.path)
-            && FileManager.default.fileExists(atPath: readyMarker.path)
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: venvPython.path) else { return false }
+        if fm.fileExists(atPath: readyMarker.path) { return true }
+        // A finished install from an older version, if its packages still fit.
+        let names = (try? fm.contentsOfDirectory(atPath: rootDirectory.path)) ?? []
+        guard names.contains(where: { $0.hasPrefix(".ready-") }) else { return false }
+        let site = PhotonSetupPlan.venvDirectory(root: rootDirectory)
+            .appendingPathComponent("lib/python\(PhotonSetupPlan.pythonVersion)/site-packages")
+        return PhotonSetupPlan.isCompatible(
+            sitePackages: (try? fm.contentsOfDirectory(atPath: site.path)) ?? [])
     }
 
     /// Runtime and weights are both on disk; loading needs no network.

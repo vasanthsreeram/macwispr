@@ -11,12 +11,14 @@ actor TranscriptionEngine {
         case parakeet(ParakeetASRModel)
         case photon(PhotonSidecar)
         case reduxMLX(ReduxMLXSidecar)
+        case cohere(CohereEngine)
     }
 
     private var backend: Backend?
     /// Loaded alongside Qwen for VAD-guided streaming. Unused for Parakeet.
     private var vadModel: SileroVADModel?
     private var isWarmedUp = false
+    private var didWarmUpLongClips = false
     private(set) var loadedModelId: String?
     private var loadedEngine: ASRModelSize.Engine?
     private var loadedReduxConfiguration: ReduxRuntimeConfiguration?
@@ -58,7 +60,7 @@ actor TranscriptionEngine {
 
         // Drop incomplete/corrupt HF cache *before* load so speech-swift does not
         // treat a stub `model.safetensors` as “already downloaded”.
-        if !usesReduxMLX { ASRModelCache.prepareForLoad(size: size) }
+        if !usesReduxMLX, size.engine != .cohereMetal { ASRModelCache.prepareForLoad(size: size) }
 
         do {
             try await loadModelOnce(
@@ -72,7 +74,7 @@ actor TranscriptionEngine {
             throw CancellationError()
         } catch {
             // Common on flaky first downloads: partial weights → “file couldn’t be opened”.
-            guard !usesReduxMLX, ASRModelCache.shouldRetryAfterPurge(error) else { throw error }
+            guard !usesReduxMLX, size.engine != .cohereMetal, ASRModelCache.shouldRetryAfterPurge(error) else { throw error }
             guard generation == loadGeneration else { throw CancellationError() }
             NSLog(
                 "MacWispr: ASR load failed (\(error.localizedDescription)); purging cache and re-downloading \(modelId)"
@@ -135,6 +137,43 @@ actor TranscriptionEngine {
             self.loadedEngine = .parakeetCoreML
             try warmUpParakeet(loaded)
             progressHandler(1.0, "Ready")
+
+        case .cohereMetal:
+            vadModel = nil
+            if !CohereModelStore.isReady {
+                progressHandler(0, "Downloading Cohere Nano (\(size.downloadSizeLabel))")
+                try await CohereModelStore.ensureInstalled { fraction in
+                    progressHandler(fraction * 0.95, "Downloading Cohere Nano (\(size.downloadSizeLabel))")
+                }
+            }
+            guard generation == loadGeneration else { throw CancellationError() }
+            progressHandler(0.96, "Loading Cohere Nano")
+            let engine = try await Task.detached {
+                let engine = try CohereEngine(directory: CohereModelStore.directory)
+                // Compile the Metal pipelines now, not on the first dictation.
+                _ = try engine.transcribe(samples: Self.warmUpTone, language: "en")
+                return engine
+            }.value
+            guard generation == loadGeneration else {
+                engine.close()
+                throw CancellationError()
+            }
+            self.backend = .cohere(engine)
+            self.loadedModelId = modelId
+            self.loadedEngine = .cohereMetal
+            isWarmedUp = true
+            progressHandler(1.0, "Ready")
+            // Longer clips use other GPU programs, and compiling one the first time
+            // takes about a second. Do it now, between dictations, once per launch.
+            if !didWarmUpLongClips {
+                didWarmUpLongClips = true
+                Task.detached(priority: .utility) {
+                    for seconds in [3, 6, 12, 28] {
+                        let tone = (0..<seconds).flatMap { _ in Self.warmUpTone }
+                        _ = try? engine.transcribe(samples: tone, language: "en")
+                    }
+                }
+            }
 
         case .photonParakeet:
             vadModel = nil
@@ -208,6 +247,8 @@ actor TranscriptionEngine {
             sidecar.stop()
         case .reduxMLX(let sidecar):
             sidecar.stop()
+        case .cohere(let engine):
+            engine.close()
         case .none:
             break
         }
@@ -218,6 +259,11 @@ actor TranscriptionEngine {
         loadedEngine = nil
         loadedReduxConfiguration = nil
         Memory.clearCache()
+    }
+
+    /// One second of quiet 220 Hz: loud enough to pass `SpeechGate`.
+    private static let warmUpTone: [Float] = (0..<16_000).map {
+        0.01 * sin(Float($0) * 2 * .pi * 220 / 16_000)
     }
 
     private func warmUpQwen(_ model: Qwen3ASRModel) {
@@ -336,6 +382,9 @@ actor TranscriptionEngine {
             }
             return try sidecar.transcribe(samples: samples)
 
+        case .cohere(let engine):
+            return try engine.transcribe(samples: samples, language: language)
+
         case .parakeet(let model):
             if !isWarmedUp { try warmUpParakeet(model) }
             // Fixed-shape Core ML encoders expect mel [1, 128, 3000] only.
@@ -370,7 +419,7 @@ actor TranscriptionEngine {
         }
 
         switch backend {
-        case .parakeet, .photon, .reduxMLX:
+        case .parakeet, .photon, .reduxMLX, .cohere:
             // Parakeet TDT is batch-only in this build.
             let text = try await transcribe(
                 samples: samples, language: language, context: context)
@@ -512,6 +561,7 @@ actor TranscriptionEngine {
         switch backend {
         case .reduxMLX: return "redux-mlx"
         case .photon: return "photon"
+        case .cohere(let engine): return "nanoattention-\(engine.backendName)"
         case .qwen: return "qwen-mlx"
         case .parakeet: return "parakeet-coreml"
         case .none: return nil

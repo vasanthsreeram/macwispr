@@ -145,7 +145,8 @@ final class MeetingController {
                 }
             }
         } catch {
-            lastError = "Could not start recording: \(error.localizedDescription)"
+            lastError = "Couldn’t start recording. \(UserNotice.from(error.localizedDescription, context: .meeting).title)."
+            NSLog("MacWispr: meeting start failed: %@", error.localizedDescription)
             teardownCapture()
             try? FileManager.default.removeItem(at: dir)
             return
@@ -181,7 +182,8 @@ final class MeetingController {
         // Closing flushed the writers, so any disk error (e.g. disk full) is known now.
         if let writeError = writers.lazy.compactMap(\.error).first {
             meta.status = .failed
-            meta.error = "Recording stopped early because the audio could not be saved (\(writeError.localizedDescription)). Free up disk space, then choose Transcribe again."
+            meta.error = "Recording stopped early because the audio could no longer be saved. Free up disk space, then choose Transcribe Recording."
+            NSLog("MacWispr: meeting write failed: %@", writeError.localizedDescription)
             save(meta)
             current = nil
             lastError = meta.error
@@ -316,14 +318,14 @@ final class MeetingController {
 
         guard await state.beginMeetingTranscription() else {
             meta.status = .failed
-            meta.error = "Speech model is not available: \(state.modelLoadStatus)"
+            meta.error = (state.modelProblem ?? .modelNotSetUp).title + ". " + (state.modelProblem ?? .modelNotSetUp).message
             save(meta)
             reload()
             state.endMeetingTranscription()
             return
         }
         defer { state.endMeetingTranscription() }
-        meta.model = ModelCatalog.shippedDisplayName
+        meta.model = state.asrModelSize.displayName
 
         do {
             var tracks: [(MeetingSource, URL)] = []
@@ -366,7 +368,8 @@ final class MeetingController {
             meta.status = .done
         } catch {
             meta.status = .failed
-            meta.error = error.localizedDescription
+            let notice = UserNotice.from(error.localizedDescription, context: .meeting)
+            meta.error = "\(notice.title). \(notice.message)"
             NSLog("MacWispr: meeting %@ processing failed: %@", id, error.localizedDescription)
         }
         save(meta)

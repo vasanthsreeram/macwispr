@@ -19,7 +19,7 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Welcome to MacWispr")
                         .font(.title2.weight(.semibold))
-                    Text("A 30-second setup so ⌥Space just works.")
+                    Text("A few checks, then \(appState.dictationHotkey.displayString) works anywhere.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -47,10 +47,10 @@ struct OnboardingView: View {
                 }
                 checklistRow(
                     done: appState.hotkeyArmed,
-                    title: "⌥Space hotkey",
+                    title: "Shortcut: \(appState.dictationHotkey.displayString)",
                     detail: appState.hotkeyArmed
-                        ? "Armed (\(appState.dictationMode.rawValue.lowercased()) mode)"
-                        : "Click Fix if this stays red after Accessibility"
+                        ? "On. " + (appState.dictationMode == .hold ? "Hold it, speak, let go." : "Press to start, press again to stop.")
+                        : "Turns on with Accessibility. If it doesn’t, click Fix."
                 ) {
                     if !appState.hotkeyArmed {
                         Button("Fix") { appState.repairHotkey() }
@@ -62,8 +62,18 @@ struct OnboardingView: View {
                     title: "Speech model",
                     detail: appState.isModelLoading
                         ? appState.modelLoadStatus
-                        : appState.readinessLabel
-                )
+                        : (appState.modelProblem.map { "\($0.title). \($0.message)" } ?? appState.readinessLabel)
+                ) {
+                    if appState.modelProblem != nil {
+                        Button("Try Again") { Task { await appState.loadModel() } }
+                            .controlSize(.small)
+                    }
+                }
+                if appState.isModelLoading, !appState.isReadyToDictate {
+                    ProgressView(value: appState.modelLoadProgress)
+                        .tint(DS.ember)
+                        .padding(.leading, 28)
+                }
                 checklistRow(
                     done: appState.soundFeedbackEnabled && !appState.outputMuted,
                     title: "Sound feedback",
@@ -71,7 +81,7 @@ struct OnboardingView: View {
                         ? "Off in Settings"
                         : (appState.outputMuted
                            ? "Mac output is muted — unmute to hear chimes"
-                           : "Tink on start · Pop on release")
+                           : "A soft chime when recording starts and stops")
                 ) {
                     if appState.soundFeedbackEnabled {
                         Button("Preview") {
@@ -94,11 +104,7 @@ struct OnboardingView: View {
 
             HStack {
                 Spacer()
-                Button("Skip for now") {
-                    appState.completeOnboarding()
-                }
-                .keyboardShortcut(.cancelAction)
-                Button(appState.needsSetup ? "I'll finish later" : "Done") {
+                Button(appState.needsSetup ? "Finish Later" : "Done") {
                     appState.completeOnboarding()
                 }
                 .buttonStyle(.borderedProminent)

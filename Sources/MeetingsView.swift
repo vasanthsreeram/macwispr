@@ -88,9 +88,9 @@ struct MeetingsView: View {
                 .help("Let Claude Code, Cursor, Grok and other agents read your meetings and dictation history")
             }
             if let err = controller.lastError {
-                Text(err)
+                Label(err, systemImage: "exclamationmark.circle.fill")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -151,7 +151,7 @@ struct MeetingsView: View {
         case .recording: Text("● Recording").foregroundStyle(.red)
         case .processing: Text("Transcribing…").foregroundStyle(.orange)
         case .done: EmptyView()
-        case .failed: Text("Failed").foregroundStyle(.orange)
+        case .failed: Text("Not transcribed").foregroundStyle(DS.ember)
         case .interrupted: Text("Interrupted").foregroundStyle(.orange)
         }
     }
@@ -246,9 +246,10 @@ private struct MeetingDetail: View {
                 }
             }
             if let err = meta.error {
-                Label(err, systemImage: "xmark.octagon.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                Label(err, systemImage: "exclamationmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if meta.status == .interrupted || meta.status == .failed, controller.canReprocess(meta) {
                 Button("Transcribe Recording") { controller.reprocess(id: meta.id) }

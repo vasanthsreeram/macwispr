@@ -183,7 +183,7 @@ struct SettingsView: View {
             }
 
             Section {
-                if appState.reduxRuntimeConfiguration.runtime == .photon {
+                if appState.asrModelSize == .cohereNano || appState.reduxRuntimeConfiguration.runtime == .photon {
                     LabeledContent("Speech model") {
                         Button("Re-download") {
                             Task {
@@ -656,7 +656,7 @@ struct SettingsView: View {
                         }
                     )
 
-                    if appState.recordingWindowStyle == .classic {
+                    if appState.recordingWindowStyle == .classic || appState.recordingWindowStyle == .island {
                         Divider().padding(.leading, 16)
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -669,6 +669,27 @@ struct SettingsView: View {
                             Toggle("", isOn: Binding(
                                 get: { appState.livePartialsEnabled },
                                 set: { appState.setLivePartialsEnabled($0) }
+                            ))
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+
+                    if appState.recordingWindowStyle != .none {
+                        Divider().padding(.leading, 16)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Particle animation")
+                                Text("Words form from particles, then fly to your cursor")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { appState.particleTextEnabled },
+                                set: { appState.setParticleTextEnabled($0) }
                             ))
                             .toggleStyle(.switch)
                             .labelsHidden()
@@ -740,6 +761,20 @@ struct SettingsView: View {
             previewBackdrop
 
             switch style {
+            case .island:
+                VStack(spacing: 0) {
+                    UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
+                        .fill(.black)
+                        .overlay {
+                            HStack(spacing: 2) {
+                                ForEach([4, 9, 6, 11, 5], id: \.self) { height in
+                                    Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: height)
+                                }
+                            }
+                        }
+                        .frame(width: 46, height: 18)
+                    Spacer(minLength: 0)
+                }
             case .classic:
                 VStack(spacing: 3) {
                     Capsule().fill(Color.white.opacity(0.35)).frame(width: 36, height: 3)
@@ -804,48 +839,20 @@ struct SettingsView: View {
         }
     }
 
-    /// The one on-device model and its status. Nothing to pick.
-    @ViewBuilder
+    /// The on-device models and their status.
     private var transcriptionSettings: some View {
-        Group {
-            Section {
-                HStack(alignment: .center, spacing: 12) {
-                    GlyphTile(systemImage: "waveform", size: 34)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ModelCatalog.shippedDisplayName)
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(speechStatusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Spacer()
-                    if appState.isModelLoading {
-                        ProgressView().controlSize(.small)
-                    } else if appState.isReadyToDictate {
-                        StatusDot(tone: .ready, text: "Ready")
-                    } else {
-                        Button(appState.modelLoadStatus.hasPrefix("Error") ? "Try Again" : "Set Up") {
-                            Task { await appState.loadModel() }
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-            } header: {
-                VStack(alignment: .leading, spacing: DS.Space.l) {
-                    PaneHeader(pane: .configuration, subtitle: "Speech model, shortcuts, microphone, and permissions.")
-                    Text("Speech model")
-                }
+        Section {
+            ModelPickerRows()
+        } header: {
+            VStack(alignment: .leading, spacing: DS.Space.l) {
+                PaneHeader(pane: .configuration, subtitle: "Speech model, shortcuts, microphone, and permissions.")
+                Text("Speech model")
             }
+        } footer: {
+            Text("Models run on this Mac. Your voice never leaves it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-    }
-
-    private var speechStatusText: String {
-        if appState.isModelLoading {
-            return appState.modelLoadStatus.isEmpty ? "Setting up…" : appState.modelLoadStatus
-        }
-        if appState.modelLoadStatus.hasPrefix("Error") { return appState.modelLoadStatus }
-        return "\(appState.reduxRuntimeConfiguration.runtime.displayName) · Runs on this Mac. Your voice never leaves it."
     }
 
     private func addVocabTerm() {
@@ -1186,7 +1193,7 @@ struct SettingsView: View {
                 }
 
                 VStack(spacing: 0) {
-                    aboutRow(icon: "lock.shield", title: "On-device", detail: "\(ModelCatalog.shippedDisplayName) by Moondream. Your voice never leaves this Mac.")
+                    aboutRow(icon: "lock.shield", title: "On-device", detail: "Speech recognition by \(appState.asrModelSize == .cohereNano ? "Cohere Transcribe 2 Nano, on nanoattention" : "Moondream Parakeet Redux"). Your voice never leaves this Mac.")
                     Divider().padding(.leading, 44)
                     aboutRow(icon: "keyboard", title: "Shortcut", detail: "Hold or toggle \(appState.dictationHotkey.displayString). Change it in Configuration.")
                 }

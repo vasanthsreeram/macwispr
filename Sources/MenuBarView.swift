@@ -48,14 +48,19 @@ struct MenuBarView: View {
                 .padding(.horizontal)
             }
 
-            if let failure = appState.lastFailureMessage {
+            if let notice = appState.lastNotice {
                 HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(failure)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: notice.symbol)
+                        .foregroundStyle(notice.tone == .problem ? DS.ember : .secondary)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(notice.title)
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(notice.message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal)

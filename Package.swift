@@ -17,6 +17,9 @@ let package = Package(
         .package(url: "https://github.com/huggingface/swift-huggingface.git", from: "0.9.0"),
     ],
     targets: [
+        // Cohere Transcribe on mlx-asm (static library).
+        // Rebuild with scripts/build-cohere-engine.sh.
+        .binaryTarget(name: "CohereASR", path: "Vendor/CohereASR.xcframework"),
         .target(
             name: "MacWisprCore",
             path: "Sources/MacWisprCore"
@@ -25,6 +28,7 @@ let package = Package(
             name: "MacWispr",
             dependencies: [
                 "MacWisprCore",
+                "CohereASR",
                 .product(name: "Qwen3ASR", package: "speech-swift"),
                 .product(name: "ParakeetASR", package: "speech-swift"),
                 .product(name: "Qwen3Chat", package: "speech-swift"),

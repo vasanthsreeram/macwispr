@@ -12,6 +12,7 @@ struct DashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Space.xl) {
                 hero
+                if appState.shouldSuggestCohere { ModelSuggestionCard() }
                 statRow
                 weeklyChart
                 allTimeStrip
@@ -49,9 +50,9 @@ struct DashboardView: View {
             }
 
             HStack(spacing: DS.Space.s) {
-                Text("Hold")
+                Text(appState.dictationMode == .hold ? "Hold" : "Press")
                 Keycaps(keys: appState.dictationHotkey.badgeLabels, size: 12, onDark: true)
-                Text("anywhere, speak, let go.")
+                Text(appState.dictationMode == .hold ? "anywhere, speak, let go." : "anywhere, speak, press again.")
             }
             .font(.system(size: 13))
             .foregroundStyle(.secondary)
@@ -79,7 +80,7 @@ struct DashboardView: View {
                 appState.repairHotkey()
             }
         } else if !appState.isReadyToDictate {
-            pillButton("Set Up") { Task { await appState.loadModel() } }
+            pillButton(appState.modelProblem == nil ? "Set Up" : "Try Again") { Task { await appState.loadModel() } }
         } else if summary.streakDays > 1 {
             Label("\(summary.streakDays)-day streak", systemImage: "flame.fill")
                 .font(.system(size: 12, weight: .semibold))

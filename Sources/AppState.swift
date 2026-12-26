@@ -156,7 +156,14 @@ final class AppState {
     /// Clean last transcript (no ⚠️ suffixes) for Copy / Re-paste.
     var lastCleanTranscription: String = ""
     /// Transient failure banner (AX, empty mic, STT) — not mixed into history text.
-    var lastFailureMessage: String? = nil
+    var lastNotice: UserNotice? = nil
+    /// Why the speech model could not load; nil once a load starts or succeeds.
+    var modelProblem: UserNotice? = nil
+    /// 0…1 while Cohere Nano downloads next to the model still in use.
+    var backgroundModelDownload: Double? = nil
+    private var backgroundModelTask: Task<Void, Never>?
+    /// The Home card that offers Cohere Nano to people on Redux.
+    var modelSuggestionDismissed = UserDefaults.standard.bool(forKey: "cohereSuggestionDismissed")
     /// Show a simple floating banner under the menu bar while dictating.
     /// (Not a Dynamic Island — plain app UI, easy to see.)
     /// Prefer `recordingWindowStyle`; this stays in sync for older call sites.
@@ -167,6 +174,8 @@ final class AppState {
     var liquidGlassStyle: LiquidGlassStyle = .clear
     /// Live draft while mic is open (only applies when recording window is Classic).
     var livePartialsEnabled = true
+    /// Words form from particles in the recording window and fly to the text cursor.
+    var particleTextEnabled = UserDefaults.standard.object(forKey: AppState.particleTextKey) as? Bool ?? true
     /// First-run setup checklist until the user dismisses it.
     var showOnboarding = false
     /// Connected microphones (refreshed when Settings opens).
@@ -266,6 +275,7 @@ final class AppState {
     private static let listeningHUDKey = "listeningHUDEnabled"
     private static let recordingWindowStyleKey = "recordingWindowStyle"
     private static let liquidGlassStyleKey = "liquidGlassStyle"
+    private static let particleTextKey = "particleTextEnabled"
     private static let livePartialsEnabledKey = "livePartialsEnabled"
     private static let onboardingCompletedKey = "hasCompletedOnboarding"
     private static let inputDeviceUIDKey = "inputDeviceUID"
@@ -291,7 +301,7 @@ final class AppState {
             if isModelLoaded { return "Ready" }
             if isModelLoading { return modelLoadStatus.isEmpty ? "Setting up…" : modelLoadStatus }
             if ASRModelCache.looksComplete(size: asrModelSize, reduxConfiguration: reduxRuntimeConfiguration) { return "Ready" }
-            return modelLoadStatus.hasPrefix("Error") ? modelLoadStatus : "Speech model not set up yet"
+            return modelProblem?.title ?? "Speech model not set up yet"
         case .openAI:
             return hasOpenAIKey ? "Ready · OpenAI" : "Add OpenAI API key"
         case .elevenLabs:
@@ -429,9 +439,10 @@ final class AppState {
         } else {
             cancelHotkey = .defaultCancel
         }
-        // One shipped model: every saved choice from older builds maps to Redux.
+        // Keep a choice that is still offered; retired models get the default.
         let savedModel = UserDefaults.standard.string(forKey: Self.asrModelSizeKey)
-        asrModelSize = ASRModelSize(rawValue: ModelCatalog.migrate(savedModelID: savedModel))
+        asrModelSize = ASRModelSize(rawValue: ModelCatalog.migrate(
+            savedModelID: savedModel, macOSMajor: ASRModelSize.macOSMajor))
             ?? .parakeetRedux
         UserDefaults.standard.set(asrModelSize.rawValue, forKey: Self.asrModelSizeKey)
         // On-device only; cloud providers are no longer offered.
@@ -974,7 +985,7 @@ final class AppState {
                 syncIdlePhase()
             }
             if level == .critical, !isRecording {
-                presentFailure(MemoryPressurePolicy.oomUserMessage(triedLarge: false))
+                presentNotice(.outOfMemory)
             }
             NSLog("MacWispr: memory %@ — unloaded ASR + polish", level == .critical ? "critical" : "warning")
         }
@@ -988,6 +999,7 @@ final class AppState {
         // Allow reload when switching size (isModelLoaded may already be true).
         isModelLoading = true
         isModelLoaded = false
+        modelProblem = nil
         modelLoadProgress = 0
         let configuration = reduxRuntimeConfiguration
         let alreadyCached = ASRModelCache.looksComplete(size: asrModelSize, reduxConfiguration: configuration)
@@ -1037,7 +1049,7 @@ final class AppState {
             }
 
             isModelLoaded = true
-            modelLoadStatus = "Ready · \(configuration.runtime.displayName)"
+            modelLoadStatus = "Ready"
             await refreshReduxMemoryDiagnostics()
             guard generation == modelLoadGeneration else { return }
             syncIdlePhase()
@@ -1049,17 +1061,12 @@ final class AppState {
             guard generation == modelLoadGeneration else { return }
             await transcriptionEngine.unloadModel()
             let raw = error.localizedDescription
-            if MemoryPressurePolicy.looksLikeOOM(raw) {
-                modelLoadStatus = MemoryPressurePolicy.oomUserMessage(
-                    triedLarge: false
-                )
-                presentFailure(modelLoadStatus)
-            } else {
-                modelLoadStatus = "Error: \(raw)"
-                setPhase(.failed, detail: modelLoadStatus)
-                schedulePhaseResetToIdle()
-            }
+            NSLog("MacWispr: speech model load failed: %@", raw)
+            let notice = UserNotice.from(raw, context: .setup)
+            modelProblem = notice
+            modelLoadStatus = notice.title
             isModelLoaded = false
+            presentNotice(notice)
         }
 
         if generation == modelLoadGeneration {
@@ -1121,6 +1128,66 @@ final class AppState {
         // loadModel() first unloads the previous size (weights + MLX GPU cache).
         guard transcriptionProvider == .local else { return }
         Task { await loadModel() }
+    }
+
+    /// Switch models from the picker. Cohere's weights are fetched first, so
+    /// dictation keeps working on the current model during the download.
+    func chooseModel(_ size: ASRModelSize) {
+        guard size != asrModelSize, !isRecording else { return }
+        guard size == .cohereNano, !CohereModelStore.isReady, isReadyToDictate else {
+            cancelBackgroundModelDownload()
+            setASRModelSize(size)
+            return
+        }
+        guard backgroundModelTask == nil else { return }
+        backgroundModelDownload = 0
+        backgroundModelTask = Task { @MainActor [weak self] in
+            do {
+                try await CohereModelStore.ensureInstalled { fraction in
+                    Task { @MainActor in
+                        guard let self, self.backgroundModelTask != nil else { return }
+                        self.backgroundModelDownload = fraction
+                    }
+                }
+                try Task.checkCancellation()
+                // Don't pull the model out from under a dictation or meeting.
+                while let self, self.isRecording || self.dictationPhase.isBusy || self.meetingTranscriptionActive {
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                }
+                self?.finishBackgroundModelDownload()
+                self?.setASRModelSize(size)
+            } catch {
+                // After a cancel, the state belongs to whoever cancelled.
+                guard !Task.isCancelled, let self else { return }
+                self.finishBackgroundModelDownload()
+                NSLog("MacWispr: Cohere Nano download failed: %@", error.localizedDescription)
+                var notice = UserNotice.from(error.localizedDescription, context: .setup)
+                // The current model still works; "Try Again" would reload that one.
+                notice.actions = notice.actions.map { $0 == .tryAgain ? .openSpeechSettings : $0 }
+                    .reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+                self.presentNotice(notice, updatePhase: false)
+            }
+        }
+    }
+
+    func cancelBackgroundModelDownload() {
+        backgroundModelTask?.cancel()
+        finishBackgroundModelDownload()
+    }
+
+    private func finishBackgroundModelDownload() {
+        backgroundModelTask = nil
+        backgroundModelDownload = nil
+    }
+
+    var shouldSuggestCohere: Bool {
+        asrModelSize == .parakeetRedux && !modelSuggestionDismissed
+            && ASRModelSize.dashboardChoices.contains(.cohereNano)
+    }
+
+    func dismissModelSuggestion() {
+        modelSuggestionDismissed = true
+        UserDefaults.standard.set(true, forKey: "cohereSuggestionDismissed")
     }
 
     func setDictationMode(_ mode: DictationMode) {
@@ -1203,6 +1270,11 @@ final class AppState {
         ListeningHUDController.shared.sync(with: self)
     }
 
+    func setParticleTextEnabled(_ enabled: Bool) {
+        particleTextEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.particleTextKey)
+    }
+
     func setLivePartialsEnabled(_ enabled: Bool) {
         livePartialsEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.livePartialsEnabledKey)
@@ -1216,6 +1288,10 @@ final class AppState {
             isModelLoaded = false
             modelLoadStatus = "Model removed — download again to use"
             modelLoadProgress = 0
+        }
+        if size == .cohereNano {
+            CohereModelStore.uninstall()
+            return
         }
         if size == .parakeetRedux { PhotonSidecar.uninstall() }
         ASRModelCache.purge(modelId: size.modelId)
@@ -1290,7 +1366,7 @@ final class AppState {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             guard !self.dictationPhase.isBusy else { return }
-            self.lastFailureMessage = nil
+            self.lastNotice = nil
             self.syncIdlePhase()
         }
     }
@@ -1329,10 +1405,9 @@ final class AppState {
             // Pressing the hotkey during model load / missing key used to no-op
             // silently, which reads as "the hotkey is broken". Give audible feedback
             // and retry preparing the active provider.
-            presentFailure(
-                "Not ready — \(readinessLabel)",
-                openSetup: true
-            )
+            presentNotice(isModelLoading
+                ? .gettingReady(status: modelLoadStatus)
+                : (modelProblem ?? .modelNotSetUp))
             if transcriptionProvider == .local, !isModelLoading {
                 Task { await loadModel() }
             } else {
@@ -1343,7 +1418,11 @@ final class AppState {
         guard !isRecording else { return }
         // Idle-unloaded local weights: reload then start (disk cache is kept).
         // Start only if no key-up / Esc / toggle-off arrived during the reload.
-        if transcriptionProvider == .local, !isModelLoaded {
+        if transcriptionProvider == .local, !isModelLoaded, canRecordWhileLoading {
+            // Under a second from disk: open the mic now so the first words are
+            // kept, and let the final pass wait for the weights.
+            if !isModelLoading { Task { await loadModel() } }
+        } else if transcriptionProvider == .local, !isModelLoaded {
             if isModelLoading, !pendingStart.isReloading { return }
             guard pendingStart.request() else { return }
             Task { @MainActor [weak self] in
@@ -1359,7 +1438,8 @@ final class AppState {
         }
         cancelIdleUnload()
         phaseResetTask?.cancel()
-        lastFailureMessage = nil
+        lastNotice = nil
+        FailureBannerController.shared.hide()
         isRecording = true
         currentTranscription = ""
         lastLivePartialSampleCount = 0
@@ -1371,6 +1451,9 @@ final class AppState {
         setPhase(.listening, detail: dictationMode == .hold
                  ? "Listening… release to stop"
                  : "Listening… press again to stop")
+        if particleTextEnabled, recordingWindowStyle != .none {
+            CursorReporting.shared.prepareFrontApp()
+        }
         startElapsedTimer()
 
         refreshOutputMuteState()
@@ -1532,8 +1615,12 @@ final class AppState {
         // or still compute for mini when user wants drafts in menu status.
         guard transcriptionProvider == .local, livePartialsEnabled else { return }
 
+        // Cohere answers in tens of milliseconds, so the draft can follow speech.
+        let isFast = asrModelSize.engine == .cohereMetal
+        let interval: UInt64 = isFast ? 400_000_000 : Self.livePartialIntervalNs
+
         livePartialTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 850_000_000)
+            try? await Task.sleep(nanoseconds: isFast ? 600_000_000 : 850_000_000)
             while !Task.isCancelled {
                 guard let self else { return }
                 guard self.isRecording, self.recordingSession == session else { return }
@@ -1586,7 +1673,7 @@ final class AppState {
                     }
                 }
 
-                try? await Task.sleep(nanoseconds: Self.livePartialIntervalNs)
+                try? await Task.sleep(nanoseconds: interval)
             }
         }
     }
@@ -1610,9 +1697,21 @@ final class AppState {
         }
     }
 
+    /// Cohere Nano: a full pass takes tens of milliseconds and the weights load
+    /// in under a second, so neither is worth trading for lost words.
+    private var isFastLocalEngine: Bool {
+        transcriptionProvider == .local && asrModelSize.engine == .cohereMetal
+    }
+
+    private var canRecordWhileLoading: Bool {
+        isFastLocalEngine && CohereModelStore.isReady
+    }
+
     /// Prefer the live HUD draft when almost no new audio arrived after it.
     private func shouldReuseLiveDraft(draft: String, totalSamples: Int) -> Bool {
         guard !draft.isEmpty else { return false }
+        // The draft can miss the last words; re-reading everything is cheap here.
+        guard !isFastLocalEngine else { return false }
         // Local batch re-runs + Grok streaming both leave a trustworthy draft.
         guard transcriptionProvider == .local || transcriptionProvider == .grok else { return false }
         guard lastLivePartialSampleCount >= Self.livePartialMinSamples else { return false }
@@ -1637,6 +1736,10 @@ final class AppState {
         isRecording = false
         recordingSession += 1
         let finishSession = recordingSession
+        let releasedAt = Date()
+        // Found while the model works, so the animation never delays the text.
+        let target = particleTextEnabled && recordingWindowStyle != .none
+            ? Task.detached(priority: .userInitiated) { CaretLocator.locate() } : nil
         // A new dictation may start while this one finalizes; leave its HUD,
         // phase and live draft alone.
         let superseded = { self.recordingSession != finishSession }
@@ -1650,7 +1753,7 @@ final class AppState {
             scheduleIdleUnload()
         }
 
-        // Pop when mic stops (successful capture). Empty/error uses failure chime via presentFailure.
+        // Pop when mic stops (successful capture). Empty/error uses failure chime via presentNotice.
         if soundFeedbackEnabled, sampleCount > 0 {
             refreshOutputMuteState()
             FeedbackSounds.playListeningStopped()
@@ -1659,7 +1762,7 @@ final class AppState {
         guard sampleCount > 0 else {
             stopGrokLiveStream(cancelRemote: true)
             reportEmptyAudioFailure()
-            presentFailure("No audio captured — hold longer, or check Microphone permission.")
+            presentNotice(.noAudio)
             return
         }
 
@@ -1673,7 +1776,7 @@ final class AppState {
 
         // If a live pass is still running, wait for it — that result is usually
         // the full utterance and avoids a second multi-second STT on the actor.
-        if livePartialInFlight {
+        if livePartialInFlight, !isFastLocalEngine {
             await drainInFlightLivePartial()
             // A dictation started during the drain owns `currentTranscription` now.
             if !superseded() {
@@ -1728,6 +1831,13 @@ final class AppState {
                 }
             }
             let sttLatency = Date().timeIntervalSince(sttStarted)
+            // Silence is not a failed dictation: no history entry, no paste.
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                if !superseded() { currentTranscription = "" }
+                Telemetry.shared.reportDictationFailed(reason: .noAudio)
+                presentNotice(.nothingHeard, updatePhase: !superseded())
+                return
+            }
             let afterLight = postProcess(text)
             var processed = afterLight
             var polishLatency: TimeInterval? = nil
@@ -1763,49 +1873,64 @@ final class AppState {
             HistoryStore.trimInPlace(&transcriptionHistory)
             scheduleHistorySave()
 
-            // Local-only debug dump (off by default). Never sent as telemetry.
-            if devCaptureEnabled || DevCaptureStore.isEnabled {
-                DevCaptureStore.save(
-                    samples: Self.devCapturePCM(from: ring),
-                    entryId: entryId,
-                    rawSTT: text,
-                    afterPostProcess: afterLight,
-                    polished: processed,
-                    audioDuration: audioDuration,
-                    sttLatency: sttLatency,
-                    transcriptionProvider: transcriptionProvider.rawValue,
-                    asrModel: transcriptionProvider == .local ? asrModelSize.rawValue : nil,
-                    polishProvider: polishProvider.rawValue,
-                    polishModel: polishProvider == .local ? polishLocalModel.rawValue : nil
-                )
-            }
-
             // Carbon can detect ⌥Space without AX, but paste/type still needs it.
             let outcome = textInserter.insert(text: processed, mode: insertionMode, restoreClipboard: restoreClipboardAfterPaste)
+            NSLog("MacWispr: key release to insert %.0f ms (speech model %.0f ms, audio %.1f s)",
+                  Date().timeIntervalSince(releasedAt) * 1000, sttLatency * 1000, audioDuration)
+
+            // Local-only debug dump (off by default). Never sent as telemetry.
+            // After the insert and off the main thread, so it cannot delay the text.
+            if devCaptureEnabled || DevCaptureStore.isEnabled {
+                let samples = Self.devCapturePCM(from: ring)
+                let provider = transcriptionProvider.rawValue
+                let asrModel = transcriptionProvider == .local ? asrModelSize.rawValue : nil
+                let polish = polishProvider.rawValue
+                let polishModel = polishProvider == .local ? polishLocalModel.rawValue : nil
+                let finalText = processed
+                Task.detached(priority: .utility) {
+                    DevCaptureStore.save(
+                        samples: samples,
+                        entryId: entryId,
+                        rawSTT: text,
+                        afterPostProcess: afterLight,
+                        polished: finalText,
+                        audioDuration: audioDuration,
+                        sttLatency: sttLatency,
+                        transcriptionProvider: provider,
+                        asrModel: asrModel,
+                        polishProvider: polish,
+                        polishModel: polishModel
+                    )
+                }
+            }
             let telemetryOutcome: TelemetryInsertionOutcome
             switch outcome {
             case .ok:
                 telemetryOutcome = .ok
                 if !superseded() {
                     let words = UsageStats.wordCount(in: processed)
+                    if insertionMode != .clipboard, let destination = await target?.value, !superseded() {
+                        ListeningHUDController.shared.sendText(processed, into: destination)
+                    }
+                    guard !superseded() else { break }
                     setPhase(.success, detail: Self.formatSuccessDetail(words: words, sttLatency: sttLatency))
                     if soundFeedbackEnabled { FeedbackSounds.playSuccess() }
                     schedulePhaseResetToIdle(after: 2.8)
                 }
 
-            case .clipboardOnly(let reason):
+            case .clipboardOnly:
                 telemetryOutcome = .clipboardOnly
                 let axMissing = !TextInserter.canPostEvents
                 accessibilityTrusted = !axMissing
                 hotkeyArmed = hotkeyManager.isArmed
-                presentFailure(reason, preferAccessibilityFix: axMissing, updatePhase: !superseded())
+                presentNotice(axMissing ? .needsAccessibility : .secureInput, updatePhase: !superseded())
             case .failed(let reason):
                 telemetryOutcome = .failed
                 if !AXIsProcessTrusted() {
                     Telemetry.shared.reportDictationFailed(reason: .pasteNoAX)
-                    presentFailure(reason, preferAccessibilityFix: true, updatePhase: !superseded())
+                    presentNotice(.needsAccessibility, updatePhase: !superseded())
                 } else {
-                    presentFailure(reason, updatePhase: !superseded())
+                    presentNotice(.from(reason, context: .transcription), updatePhase: !superseded())
                 }
             }
 
@@ -1846,43 +1971,60 @@ final class AppState {
             }
             Telemetry.shared.reportDictationFailed(reason: .sttError)
             let updatePhase = !superseded()
-            if let cloud = error as? CloudSTTError, case .quotaExhausted(let msg) = cloud {
-                presentFailure(msg, updatePhase: updatePhase)
-            } else if MemoryPressurePolicy.looksLikeOOM(error.localizedDescription) {
-                presentFailure(MemoryPressurePolicy.oomUserMessage(triedLarge: false), updatePhase: updatePhase)
-            } else {
-                presentFailure("Transcription failed: \(error.localizedDescription)", updatePhase: updatePhase)
-            }
+            NSLog("MacWispr: transcription failed: %@", error.localizedDescription)
+            presentNotice(.from(error.localizedDescription, context: .transcription), updatePhase: updatePhase)
         }
     }
 
     /// Surface a failure without burying it in history text; update phase + HUD.
     /// `updatePhase: false` = banner only (a newer dictation is listening).
-    func presentFailure(
-        _ message: String,
-        preferAccessibilityFix: Bool = false,
-        openSetup: Bool = false,
-        updatePhase: Bool = true
-    ) {
+    func presentNotice(_ notice: UserNotice, updatePhase: Bool = true) {
         if updatePhase {
-            lastFailureMessage = message
-            setPhase(.failed, detail: message)
+            lastNotice = notice
+            setPhase(.failed, detail: notice.title)
             if soundFeedbackEnabled {
                 FeedbackSounds.playFailure()
             }
         }
-        FailureBannerController.shared.show(
-            message: message,
-            showAccessibilityFix: preferAccessibilityFix || !AXIsProcessTrusted(),
-            openSetup: openSetup
-        )
+        FailureBannerController.shared.show(notice)
         if updatePhase {
             schedulePhaseResetToIdle(after: 3.5)
         }
     }
 
+    /// Run the button on a notice.
+    func perform(_ action: NoticeAction, for notice: UserNotice) {
+        func open(_ url: String) {
+            if let url = URL(string: url) { NSWorkspace.shared.open(url) }
+        }
+        switch action {
+        case .tryAgain:
+            Task { await loadModel() }
+        case .openAccessibility:
+            repairHotkey()
+        case .openMicrophone:
+            open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        case .openStorage:
+            open("x-apple.systempreferences:com.apple.settings.Storage")
+        case .openSpeechSettings:
+            AppDelegate.shared?.showDashboard()
+            // The window may have just been created; let it subscribe first.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                NotificationCenter.default.post(name: .macWisprShowSettings, object: nil)
+            }
+        case .pasteAgain:
+            repasteLastTranscription()
+        case .copyDetails:
+            textInserter.copyToClipboardOnly("""
+            MacWispr \(AppVersion.display) · \(asrModelSize.displayName) · macOS \(ProcessInfo.processInfo.operatingSystemVersionString)
+            \(notice.title)
+            \(notice.details ?? "")
+            """)
+        }
+    }
+
     func dismissFailureBanner() {
-        lastFailureMessage = nil
+        lastNotice = nil
         FailureBannerController.shared.hide()
         if !dictationPhase.isBusy {
             syncIdlePhase()
@@ -1906,10 +2048,10 @@ final class AppState {
             setPhase(.success, detail: "Re-inserted")
             if soundFeedbackEnabled { FeedbackSounds.playSuccess() }
             schedulePhaseResetToIdle()
-        case .clipboardOnly(let reason):
-            presentFailure(reason, preferAccessibilityFix: true)
+        case .clipboardOnly:
+            presentNotice(TextInserter.canPostEvents ? .secureInput : .needsAccessibility)
         case .failed(let reason):
-            presentFailure(reason)
+            presentNotice(.from(reason, context: .transcription))
         }
     }
 
@@ -2001,6 +2143,10 @@ final class AppState {
     private func transcribeCapture(_ ring: SampleRing) async throws -> String {
         switch transcriptionProvider {
         case .local:
+            // Recording may have started while the weights were still loading.
+            while canRecordWhileLoading, !isModelLoaded, isModelLoading {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
             // Parakeet ignores context; only pass vocab for Qwen.
             let context = asrModelSize.supportsContext ? asrContext : nil
             let text = try await transcriptionEngine.transcribe(

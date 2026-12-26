@@ -25,6 +25,24 @@ enum UISnapshot {
         }
         render(OnboardingView(), state: state, size: CGSize(width: 440, height: 460), to: dir.appendingPathComponent("ui-onboarding.png"))
         render(MenuBarView().fixedSize(), state: state, size: CGSize(width: 300, height: 420), to: dir.appendingPathComponent("ui-menubar.png"))
+        let notices: [(String, UserNotice)] = [
+            ("heard", .nothingHeard), ("mic", .noAudio), ("paste", .needsAccessibility),
+            ("memory", .outOfMemory), ("almost", .gettingReady(status: "Downloading Cohere Nano (475 MB)… 42%")),
+            ("offline", .from("The Internet connection appears to be offline.", context: .setup)),
+            ("start", .from("speech runtime exited during load", context: .setup)),
+        ]
+        render(
+            VStack(spacing: 0) {
+                ForEach(notices, id: \.0) { NoticeView(notice: $0.1, onAction: { _ in }, onDismiss: {}) }
+            },
+            state: state, size: CGSize(width: 400, height: 960), to: dir.appendingPathComponent("ui-notices.png"))
+        let problem = state.modelProblem
+        state.modelProblem = notices.last?.1
+        render(MainWindowView(initialPane: .configuration), state: state, size: size, to: dir.appendingPathComponent("ui-configuration-problem.png"))
+        state.modelProblem = problem
+        state.backgroundModelDownload = 0.42
+        render(MainWindowView(initialPane: .configuration), state: state, size: size, to: dir.appendingPathComponent("ui-configuration-download.png"))
+        state.backgroundModelDownload = nil
         let hud = ListeningBannerBox()
         hud.model = ListeningBannerModel(
             phase: .listening, timerLabel: "0:07", liveTranscript: nil,
@@ -59,5 +77,90 @@ enum UISnapshot {
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         window.close()
+    }
+}
+
+/// `MacWispr --render-ui <dir> --hud-demo` plays the recording window with scripted text over a
+/// plain backdrop, then quits. For looking at the particle text without dictating.
+@MainActor
+enum HUDDemo {
+    static let flag = "--hud-demo"
+
+    static func run(state: AppState) {
+        NSApp.setActivationPolicy(.accessory)
+        guard let screen = NSScreen.main else { exit(1) }
+        let size = CGSize(width: 760, height: 460)
+        let visible = screen.visibleFrame
+        let backdrop = UnconstrainedPanel(
+            contentRect: NSRect(x: visible.midX - size.width / 2, y: screen.frame.maxY - size.height,
+                                width: size.width, height: size.height),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+        )
+        let dark = ProcessInfo.processInfo.environment["MACWISPR_RENDER_DARK"] == "1"
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        backdrop.backgroundColor = .windowBackgroundColor
+        backdrop.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 60, y: 60, width: 640, height: 28))
+        field.font = .systemFont(ofSize: 14)
+        field.placeholderString = "Message the team"
+        backdrop.contentView?.addSubview(field)
+        backdrop.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        backdrop.orderFrontRegardless()
+        let origin = ScreenSpace.fromAppKit(backdrop.frame).origin
+        print("region \(Int(origin.x)),\(Int(origin.y)),\(Int(size.width)),\(Int(size.height))")
+        fflush(stdout)
+
+        let drafts = [
+            "Could you move", "Could you move the meeting to Thursday",
+            "Could you move the meeting to Thursday afternoon, and tell everyone",
+            "Could you move the meeting to Thursday afternoon, and tell everyone the new room is upstairs",
+        ]
+        Task { @MainActor in
+            let pause = { (seconds: Double) in try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+            await pause(1.0)
+            let target = ScreenSpace.fromAppKit(backdrop.convertToScreen(field.frame)).insetBy(dx: 6, dy: 4)
+            state.recordingWindowStyle = CommandLine.arguments.contains("--classic") ? .classic : .island
+            state.listeningHUDEnabled = true
+            state.particleTextEnabled = true
+            state.dictationPhase = .listening
+            ListeningHUDController.shared.sync(with: state)
+            await pause(0.8)
+            for draft in drafts {
+                state.currentTranscription = draft
+                ListeningHUDController.shared.sync(with: state)
+                await pause(0.45)
+            }
+            await pause(0.7)
+            field.stringValue = drafts[3]
+            ListeningHUDController.shared.sendText(
+                drafts[3], into: target)
+            state.dictationPhase = .success
+            state.phaseDetail = "17 words · 91 ms"
+            ListeningHUDController.shared.sync(with: state)
+            await pause(1.6)
+            exit(0)
+        }
+    }
+}
+
+/// `MacWispr --render-ui <dir> --locate-cursor` prints where the front app says its
+/// text cursor is, once a second, for checking an app the effect misses.
+@MainActor
+enum CursorProbe {
+    static let flag = "--locate-cursor"
+
+    static func run() {
+        Task { @MainActor in
+            _ = CursorReporting.shared.prepareFrontApp()
+            for second in 0..<6 {
+                let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "-"
+                let rect = await Task.detached { CaretLocator.locate() }.value
+                print(second, app, rect.map { "\($0)" } ?? "no cursor")
+                fflush(stdout)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            CursorReporting.shared.undo()
+            exit(0)
+        }
     }
 }

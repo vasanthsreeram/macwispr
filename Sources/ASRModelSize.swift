@@ -11,6 +11,8 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
     case parakeetInt8 = "Parakeet-INT8"
     /// Moondream ternary Parakeet TDT v3 (178 MB), run by the Photon sidecar.
     case parakeetRedux = "Parakeet-Redux"
+    /// Cohere Transcribe 2 Nano (450M) on nanoattention's Metal kernels, in process.
+    case cohereNano = "Cohere-Nano"
 
     var id: String { rawValue }
 
@@ -19,6 +21,7 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         case qwenMLX
         case parakeetCoreML
         case photonParakeet
+        case cohereMetal
     }
 
     var engine: Engine {
@@ -26,6 +29,7 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         case .small: return .qwenMLX
         case .parakeetInt4, .parakeetInt8: return .parakeetCoreML
         case .parakeetRedux: return .photonParakeet
+        case .cohereNano: return .cohereMetal
         }
     }
 
@@ -35,7 +39,8 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .small: return "Qwen 0.6B (En + Asian)"
         case .parakeetInt4, .parakeetInt8: return "Parakeet v3 (En + EU)"
-        case .parakeetRedux: return ModelCatalog.shippedDisplayName
+        case .parakeetRedux: return "Parakeet Redux"
+        case .cohereNano: return "Cohere Nano"
         }
     }
 
@@ -49,14 +54,17 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         switch engine {
         case .qwenMLX: return "cpu"
         case .parakeetCoreML, .photonParakeet: return "brain.head.profile"
+        case .cohereMetal: return "bolt.fill"
         }
     }
 
     /// Models offered in the dashboard quick-switch menu (INT4 legacy hidden).
-    /// The only model the app offers (see `ModelCatalog`).
+    /// The models the app offers on this macOS (see `ModelCatalog`).
     static var dashboardChoices: [ASRModelSize] {
-        ModelCatalog.available.compactMap(ASRModelSize.init(rawValue:))
+        ModelCatalog.available(macOSMajor: macOSMajor).compactMap(ASRModelSize.init(rawValue:))
     }
+
+    static var macOSMajor: Int { ProcessInfo.processInfo.operatingSystemVersion.majorVersion }
 
     /// HuggingFace model identifier used by speech-swift.
     ///
@@ -69,7 +77,8 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         // Prefer speech-swift’s constant when present; fall back to the HF id.
         case .parakeetInt4, .parakeetInt8:
             return ParakeetASRModel.int8ModelId
-        case .parakeetRedux: return "moondream/parakeet-redux"
+        case .parakeetRedux: return ModelCatalog.reduxRepoID
+        case .cohereNano: return "CohereLabs/cohere-transcribe-2.0-nano"
         }
     }
 
@@ -79,7 +88,9 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         case .parakeetInt4, .parakeetInt8:
             return "English + European languages · Neural Engine · very fast"
         case .parakeetRedux:
-            return "English + European languages · 1.58-bit · Metal GPU · tiny download"
+            return "Smallest speech model. 25 European languages."
+        case .cohereNano:
+            return "Most accurate and fastest. 14 languages, including Chinese, Japanese, Korean and Arabic."
         }
     }
 
@@ -91,6 +102,8 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
             return "Parakeet TDT v3 on the Neural Engine. English + European languages; live draft while you speak, final pass on release."
         case .parakeetRedux:
             return "Moondream Parakeet Redux: a 1.58-bit ternary Parakeet TDT v3 (178 MB) run with Photon on the Metal GPU. English + European languages; final pass on release."
+        case .cohereNano:
+            return "Cohere Transcribe 2 Nano on nanoattention's Metal kernels. Runs inside MacWispr with no extra runtime."
         }
     }
 
@@ -98,7 +111,7 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
     var supportsContext: Bool {
         switch engine {
         case .qwenMLX: return true
-        case .parakeetCoreML, .photonParakeet: return false
+        case .parakeetCoreML, .photonParakeet, .cohereMetal: return false
         }
     }
 
@@ -117,7 +130,7 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
     /// Product default: Qwen **0.6B** (lighter RAM / download; live partials still apply).
     /// Parakeet remains opt-in.
     static var recommendedDefault: ASRModelSize {
-        ASRModelSize(rawValue: ModelCatalog.defaultModelID) ?? .parakeetRedux
+        ASRModelSize(rawValue: ModelCatalog.defaultModelID(macOSMajor: macOSMajor)) ?? .parakeetRedux
     }
 
     var isRecommendedForThisMac: Bool {
@@ -144,6 +157,7 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         case .small: return "Qwen 0.6B"
         case .parakeetInt4, .parakeetInt8: return "Parakeet v3"
         case .parakeetRedux: return "Parakeet Redux"
+        case .cohereNano: return "Cohere Nano"
         }
     }
 
@@ -152,6 +166,7 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .small: return "En + Asian"
         case .parakeetInt4, .parakeetInt8, .parakeetRedux: return "En + EU"
+        case .cohereNano: return "14 languages"
         }
     }
 
@@ -160,7 +175,9 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .small: return "~1.0 GB"
         case .parakeetInt4, .parakeetInt8: return "~600 MB"
-        case .parakeetRedux: return ModelCatalog.shippedDownloadLabel
+        // Weights plus the Photon runtime that Redux needs.
+        case .parakeetRedux: return "180 MB + 700 MB runtime"
+        case .cohereNano: return "475 MB"
         }
     }
 
@@ -172,6 +189,8 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
 
 /// Floating listening UI style (SuperWhisper-style Classic / Mini / None).
 enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
+    /// Grows out of the notch, like the iPhone's Dynamic Island.
+    case island = "island"
     case classic = "classic"
     case mini = "mini"
     case none = "none"
@@ -180,6 +199,7 @@ enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
 
     var displayName: String {
         switch self {
+        case .island: return "Island"
         case .classic: return "Classic"
         case .mini: return "Mini"
         case .none: return "None"
@@ -188,6 +208,8 @@ enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
 
     var help: String {
         switch self {
+        case .island:
+            return "Grows out of the notch while you speak and shows your words."
         case .classic:
             return "Full floating card with live draft transcript while you speak."
         case .mini:
@@ -199,6 +221,7 @@ enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
 
     var symbolName: String {
         switch self {
+        case .island: return "capsule.tophalf.filled"
         case .classic: return "rectangle.and.pencil.and.ellipsis"
         case .mini: return "capsule"
         case .none: return "eye.slash"

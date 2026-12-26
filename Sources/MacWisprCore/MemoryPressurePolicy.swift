@@ -68,7 +68,6 @@ public enum MemoryPressurePolicy {
         let needles = [
             "out of memory",
             "out-of-memory",
-            "oom",
             "memory pressure",
             "insufficient memory",
             "not enough memory",
@@ -80,13 +79,8 @@ public enum MemoryPressurePolicy {
             "insufficient resources",
             "resource limit",
         ]
-        return needles.contains { text.contains($0) }
-    }
-
-    public static func oomUserMessage(triedLarge: Bool) -> String {
-        if triedLarge {
-            return "Not enough memory — try Qwen 0.6B or Grok/OpenAI."
-        }
-        return "Not enough memory to load the on-device model. Switch to Grok or OpenAI, or free RAM and retry."
+        if needles.contains(where: { text.contains($0) }) { return true }
+        // Whole word only: "room" and "zoom" are not memory errors.
+        return text.split { !$0.isLetter }.contains("oom")
     }
 }
