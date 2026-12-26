@@ -575,14 +575,16 @@ static NSError *unpack(NSString *from, NSString *to) {
 // Reads `pcm` (raw 16 kHz mono 16-bit, no header), calls `part` with seconds and text for every stretch of speech in order,
 // and `done` with 0 to 1. Returns nil when all of it is transcribed. Runs on the work queue and may block it.
 //
-// mw_transcribe (transcribe.h) gives one text for the whole file, so the track becomes one line at 0:00. When the call that
-// reports every part with its times is there, use it here: seconds are samples / 16000.
+// mw_transcribe (transcribe.h) cuts at pauses as 1.4 did, skips silence, lets dictation go first and stops at the first part that
+// fails, so that the whole meeting can be tried again. Until that file is in this folder, meetings are recorded but not transcribed.
 static volatile int g_cancel;
 
 #if __has_include("transcribe.h")
 #include "transcribe.h"
 
-static void report(double share, void *ctx) { ((__bridge void (^)(double))ctx)(share); }
+typedef struct { __unsafe_unretained void (^part)(double, double, NSString *), (^done)(double); } Tell;
+static void on_part(size_t from, size_t to, const char *text, void *ctx) { ((Tell *)ctx)->part(from / kRate, to / kRate, @(text) ?: @""); }
+static void on_share(double share, void *ctx) { ((Tell *)ctx)->done(share); }
 
 // The engine reads WAV files: the same samples behind a header, beside the recording, for as long as it takes.
 static NSString *as_wav(NSString *pcm, NSError **error) {
@@ -615,14 +617,9 @@ static NSError *transcribe_file(NSString *pcm, void (^part)(double from, double 
     NSError *error = nil;
     NSString *wav = as_wav(pcm, &error);
     if (!wav) return error;
-    char *text = NULL;
-    int32_t code = mw_transcribe(NULL, 0, wav.fileSystemRepresentation, "auto", &g_cancel, report, (__bridge void *)done, &text);
+    Tell tell = {part, done};
+    int32_t code = mw_transcribe(NULL, 0, wav.fileSystemRepresentation, "auto", &g_cancel, on_part, on_share, &tell, NULL);
     unlink(wav.fileSystemRepresentation);
-    if (code == 0 && text) {
-        NSDictionary *about = [NSFileManager.defaultManager attributesOfItemAtPath:pcm error:nil];
-        part(0, about.fileSize / 2 / kRate, @(text) ?: @"");
-    }
-    mw_free_text(text);
     static NSString *const why[] = {nil, @"The speech model could not be loaded.", @"The recording could not be read.", @"The speech engine failed.", @"out of memory", @"cancelled"};
     return code == 0 ? nil : problem(code > 0 && code < 6 ? why[code] : @"The speech engine failed.");
 }
