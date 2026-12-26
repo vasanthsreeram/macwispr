@@ -358,13 +358,15 @@ final class BloodTextOverlay: NSObject {
     // Sag, then stream along a curve into the text field.
     static float2 flyAt(Particle p, float t) {
         float e = t * t * (3.0 - 2.0 * t);
-        float2 sag = p.start + float2((p.seed.x - 0.5) * 14.0, 16.0 + p.seed.y * 22.0);
+        // Already at the cursor: a small splash, not a dive.
+        float reach = clamp(length(p.target - p.start) / 160.0, 0.3, 1.0);
+        float2 sag = p.start + reach * float2((p.seed.x - 0.5) * 14.0, 16.0 + p.seed.y * 22.0);
         float2 d = p.target - p.start;
         // Gather into a few strands instead of one wide sheet.
         float strand = (floor(p.seed.x * 5.0) + 0.5) / 5.0 - 0.5 + (p.seed.y - 0.5) * 0.05;
         float2 middle = float2(mix(p.start.x, p.target.x, 0.55), mix(p.start.y, p.target.y, 0.55));
         float2 side = normalize(float2(-d.y, d.x) + 1e-4) * strand * min(length(d) * 0.30, 110.0);
-        float2 bend = middle + side + float2(0.0, 18.0);
+        float2 bend = middle + side + float2(0.0, 18.0) * reach;
         float u = 1.0 - e;
         return u*u*u * p.start + 3.0*u*u*e * sag + 3.0*u*e*e * bend + e*e*e * p.target;
     }

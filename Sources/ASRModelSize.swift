@@ -189,6 +189,8 @@ enum ASRModelSize: String, CaseIterable, Identifiable, Codable {
 
 /// Floating listening UI style (SuperWhisper-style Classic / Mini / None).
 enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
+    /// No window: words appear where the user is typing.
+    case cursor = "cursor"
     case classic = "classic"
     case mini = "mini"
     case none = "none"
@@ -197,6 +199,7 @@ enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
 
     var displayName: String {
         switch self {
+        case .cursor: return "At the cursor"
         case .classic: return "Classic"
         case .mini: return "Mini"
         case .none: return "None"
@@ -205,6 +208,8 @@ enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
 
     var help: String {
         switch self {
+        case .cursor:
+            return "Words appear where you are typing. Uses Classic in apps that do not share the cursor position."
         case .classic:
             return "Full floating card with live draft transcript while you speak."
         case .mini:
@@ -216,6 +221,7 @@ enum RecordingWindowStyle: String, CaseIterable, Identifiable, Codable {
 
     var symbolName: String {
         switch self {
+        case .cursor: return "character.cursor.ibeam"
         case .classic: return "rectangle.and.pencil.and.ellipsis"
         case .mini: return "capsule"
         case .none: return "eye.slash"

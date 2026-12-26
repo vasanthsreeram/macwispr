@@ -656,7 +656,7 @@ struct SettingsView: View {
                         }
                     )
 
-                    if appState.recordingWindowStyle == .classic {
+                    if appState.recordingWindowStyle == .classic || appState.recordingWindowStyle == .cursor {
                         Divider().padding(.leading, 16)
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -761,6 +761,11 @@ struct SettingsView: View {
             previewBackdrop
 
             switch style {
+            case .cursor:
+                HStack(spacing: 3) {
+                    Capsule().fill(Color.white.opacity(0.55)).frame(width: 26, height: 3)
+                    Rectangle().fill(DS.ember).frame(width: 2, height: 14)
+                }
             case .classic:
                 VStack(spacing: 3) {
                     Capsule().fill(Color.white.opacity(0.35)).frame(width: 36, height: 3)

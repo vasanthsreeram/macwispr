@@ -1451,6 +1451,12 @@ final class AppState {
         setPhase(.listening, detail: dictationMode == .hold
                  ? "Listening… release to stop"
                  : "Listening… press again to stop")
+        if recordingWindowStyle == .cursor || (bloodTextEnabled && recordingWindowStyle != .none) {
+            let justAsked = CursorReporting.shared.prepareFrontApp()
+            if recordingWindowStyle == .cursor {
+                ListeningHUDController.shared.findCursor(for: self, patient: justAsked)
+            }
+        }
         startElapsedTimer()
 
         refreshOutputMuteState()

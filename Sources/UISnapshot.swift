@@ -102,6 +102,7 @@ enum HUDDemo {
         backdrop.isReleasedWhenClosed = false
         let field = NSTextField(frame: NSRect(x: 60, y: 60, width: 640, height: 28))
         field.font = .systemFont(ofSize: 14)
+        field.placeholderString = "Message the team"
         backdrop.contentView?.addSubview(field)
         backdrop.level = .floating
         backdrop.orderFrontRegardless()
@@ -117,10 +118,17 @@ enum HUDDemo {
         Task { @MainActor in
             let pause = { (seconds: Double) in try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
             await pause(1.0)
-            state.recordingWindowStyle = .classic
+            let target = ScreenSpace.fromAppKit(backdrop.convertToScreen(field.frame)).insetBy(dx: 6, dy: 4)
+            let atCursor = CommandLine.arguments.contains("--at-cursor")
+            state.recordingWindowStyle = atCursor ? .cursor : .classic
+            ListeningHUDController.shared.placeAtCursor(atCursor ? target : nil)
             state.listeningHUDEnabled = true
             state.bloodTextEnabled = true
             state.dictationPhase = .listening
+            if atCursor {
+                ListeningHUDController.shared.sync(with: state)
+                await pause(0.5)
+            }
             for draft in drafts {
                 state.currentTranscription = draft
                 ListeningHUDController.shared.sync(with: state)
@@ -129,11 +137,33 @@ enum HUDDemo {
             await pause(0.7)
             field.stringValue = drafts[3]
             ListeningHUDController.shared.pourText(
-                drafts[3], into: ScreenSpace.fromAppKit(backdrop.convertToScreen(field.frame)).insetBy(dx: 6, dy: 4))
+                drafts[3], into: target)
             state.dictationPhase = .success
             state.phaseDetail = "17 words · 91 ms"
             ListeningHUDController.shared.sync(with: state)
             await pause(1.6)
+            exit(0)
+        }
+    }
+}
+
+/// `MacWispr --render-ui <dir> --locate-cursor` prints where the front app says its
+/// text cursor is, once a second, for checking an app the effect misses.
+@MainActor
+enum CursorProbe {
+    static let flag = "--locate-cursor"
+
+    static func run() {
+        Task { @MainActor in
+            _ = CursorReporting.shared.prepareFrontApp()
+            for second in 0..<6 {
+                let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "-"
+                let rect = await Task.detached { CaretLocator.locate() }.value
+                print(second, app, rect.map { "\($0)" } ?? "no cursor")
+                fflush(stdout)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            CursorReporting.shared.undo()
             exit(0)
         }
     }
