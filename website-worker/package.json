@@ -1,0 +1,16 @@
+{
+  "name": "fuckwisprflow-site",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "cf": "^1.4.0",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "scripts": {
+    "deploy": "cf deploy",
+    "dev": "cf dev",
+    "build": "cf build",
+    "cf-typegen": "cf workers types"
+  }
+}

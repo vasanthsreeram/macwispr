@@ -15,6 +15,11 @@ and are prereleases, preserving macOS Latest and the Sparkle appcast. Ship from 
 after Windows verification. The website's `DOWNLOADS` binding serves installers from
 the existing `macwispr-downloads` R2 bucket.
 
+**fuckwisprflow.com is moving from Pages to a Worker** (`website-worker/`, made with `cf migrate`,
+Worker `fuckwisprflow-site`). Deploy with `cd website-worker && npm ci && cf deploy`: no Wrangler login.
+It serves `../website` plus `/download/*` from R2. Until the domain is switched, that only updates
+https://fuckwisprflow-site.s-vasanthrojin.workers.dev and the Pages steps below are still the live ones.
+
 **Deploy this legacy Pages site from `website/`** so Wrangler compiles its `functions/`
 directory: `cd website && wrangler pages deploy . --project-name=fuckwisprflow --branch=main`.
 Running `wrangler pages deploy website` from the repo root omits the download function;
