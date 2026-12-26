@@ -75,6 +75,8 @@ int64_t mw_next_event(uint32_t *kind, double *value, uint8_t *out, uint64_t cap)
 }
 
 @implementation MWHost
+// Only offered while it is off.
+- (BOOL)validateMenuItem:(NSMenuItem *)item { item.hidden = item.action == @selector(open:) && AXIsProcessTrusted(); return YES; }
 - (void)open:(id)sender { post(EV_OPEN, @"", 0); }
 - (void)quit:(id)sender { post(EV_QUIT, @"", 0); }
 @end
@@ -101,7 +103,7 @@ void mw_start(void) {
     [NSApp finishLaunching];
     g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSMenu *menu = [NSMenu new];
-    [menu addItemWithTitle:@"Open MacWispr" action:@selector(open:) keyEquivalent:@""].target = g_host;
+    [menu addItemWithTitle:@"Turn On Accessibility…" action:@selector(open:) keyEquivalent:@""].target = g_host;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Quit MacWispr" action:@selector(quit:) keyEquivalent:@"q"].target = g_host;
     g_item.menu = menu;

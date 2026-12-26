@@ -5,13 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 BLOOD="${BLOOD:-blood}"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 OUT="$(cd .. && pwd)/dist"
 APP="$OUT/MacWispr Blood.app"
 mkdir -p "$OUT"
 MACOSX_DEPLOYMENT_TARGET=15.0 "$BLOOD" build -o "$OUT/macwispr-blood"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses"
+strip -x "$OUT/macwispr-blood" 2>/dev/null
 cp "$OUT/macwispr-blood" "$APP/Contents/MacOS/MacWispr Blood"
 cp ../Vendor/licenses/* "$APP/Contents/Resources/licenses/"
 ICONSET="$(mktemp -d)/AppIcon.iconset"
@@ -33,6 +34,7 @@ cat > "$APP/Contents/Info.plist" <<P
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>MacWispr listens while you hold the shortcut and writes down what you say, on this Mac.</string>
 </dict></plist>

@@ -23,6 +23,7 @@ extern service Host {
     fn sound(name: [u8], volume: f64) = "mw_sound"
     fn write(path: [u8], data: [u8]) -> i32 = "mw_write"
     fn set_aside(path: [u8]) -> i32 = "mw_set_aside"
+    fn ask_accessibility() = "mw_ask_accessibility"
     fn uuid(mut out: [u8]) -> i64 = "mw_uuid"
     fn notch(mut w: f64, mut h: f64) = "mw_notch"
     fn hud_show(w: f64, h: f64, island: u32, radius: f64) = "mw_hud_show"
@@ -186,7 +187,14 @@ priv fn insert(text: str) -> macwispr.dictation.Action needs { Host } {
 }
 
 priv fn begin(mut s: State, now: f64) needs { Host, macwispr.paint.Paint } {
-    if s.phase != .Ready { return }
+    if s.phase == .Recording || s.phase == .Writing { return }
+    if s.phase == .Broken || s.phase == .Loading {
+        let broken = s.phase == .Broken
+        show_hud(mut s, now)
+        done(mut s, .Failed, if broken { "No speech model" } else { "Almost ready" }, now)
+        s.phase = if broken { .Broken } else { .Loading }
+        return
+    }
     s.phase = .Recording
     s.started = now
     s.next_draft = now + 0.6
@@ -249,6 +257,7 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { Host, m
             Host.set_icon(0)
             s.close_at = .Some(now)
         }
+        4 => Host.ask_accessibility()
         5 => s.quit = true
         6 => if s.phase == .Loading { s.phase = .Ready; Host.set_icon(0) }
         7 => s.phase = .Broken
