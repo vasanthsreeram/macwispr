@@ -96,14 +96,6 @@ pub fn speed(s: Stats) -> Option<u64> {
     .Some((s.words.to_f64() / minutes).round().to_u64())
 }
 
-/// "2h 5m", "14m 20s", "38s".
-pub fn duration(seconds: f64) -> str {
-    let t = seconds.round().to_u64()
-    if t >= 3600 { return "${t / 3600}h ${t % 3600 / 60}m" }
-    if t >= 60 { return "${t / 60}m ${t % 60}s" }
-    "${t}s"
-}
-
 /// "2h 5m", "5m 6s", "38s": how Home and the menu bar panel say it.
 pub fn spent(seconds: f64) -> str {
     let t = (if seconds > 0.0 { seconds + 0.5 } else { 0.0 }).to_u64()
@@ -308,9 +300,9 @@ test "deleting or correcting one dictation leaves the others as they are" {
 }
 
 test "durations and ages read naturally" {
-    assert duration(38.0) == "38s"
-    assert duration(860.0) == "14m 20s"
-    assert duration(7500.0) == "2h 5m"
+    assert spent(38.0) == "38s"
+    assert spent(860.0) == "14m 20s"
+    assert spent(7500.0) == "2h 5m"
     assert ago(100.0, 110.0) == "just now"
     assert ago(0.0, 7200.0) == "2 h ago"
 }

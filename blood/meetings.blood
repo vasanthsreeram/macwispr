@@ -1,35 +1,468 @@
-/// Meetings: recording and reading them. A placeholder; the interface is in `ui.blood`.
+/// Meetings: the record bar, the list, and one meeting with its sound and transcript, or how agents can read them.
+/// `recorder.blood` does the work and goes on when the window is closed.
 namespace macwispr.meetings
 
-pub struct Page {}
+/// A few paragraphs of the transcript: the whole of it as one text would be laid out again at every change.
+struct Block { text: str, h: f64 = 0.0 }
+
+pub struct Page {
+    rec: Option<macwispr.recorder.Recorder> = .None
+    /// The meeting shown; empty for the agents' panel.
+    chosen: str = ""
+    /// The newest meeting at the last look, to notice a new one.
+    newest: str = ""
+    /// `Recorder.changes` when the blocks were made.
+    seen: u64 = 0
+    blocks: Vec<Block> = []
+    plain: str = ""
+    width: f64 = 0.0
+    /// Length of the sound; below 0 when there is none.
+    sound: f64 = -1.0
+    /// What the player has open.
+    playing: str = ""
+    /// The new title while it is typed.
+    renaming: Option<str> = .None
+    /// The meeting starts here, so that it is in sight when it was chosen far down the list.
+    top: f64 = 0.0
+    scrolled: f64 = 0.0
+    /// What the command's installation said.
+    linked: str = ""
+}
 
 pub fn new() -> Page { Page {} }
 
-pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
+const RECORD: u32 = 1000
+const MIC: u32 = 1001
+const APPS: u32 = 1002
+const AGENTS: u32 = 1003
+const RENAME: u32 = 1004
+const TITLE: u32 = 1005
+const KEEP: u32 = 1006
+const COPY: u32 = 1007
+const FOLDER: u32 = 1008
+const RETRY: u32 = 1009
+const PLAY: u32 = 1010
+const COPY_CONFIG: u32 = 1011
+const COPY_COMMANDS: u32 = 1012
+const INSTALL: u32 = 1013
+const DATA: u32 = 1014
+const PLACE: u32 = 1015
+const CONFIG: u32 = 1016
+const COMMANDS: u32 = 1017
+const LIST: u32 = 2000
+const TEXTS: u32 = 100000
 
-pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
-    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
-    24.0 + macwispr.ui.header("person.2.wave.2.fill", "Meetings", "Not built yet.", x, 24.0) + 24.0
+const RED: u32 = 0x1FF3B30
+const LIST_W: f64 = 220.0
+const LINES: str = "macwispr meetings\nmacwispr meeting latest\nmacwispr history --since 24h\nmacwispr search \"budget\""
+
+// ---- For the app ----------------------------------------------------------------------------------------------
+
+/// Call once at the start: marks what was cut off when the app last went away.
+pub fn launch(mut p: Page, a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.rec.is_none() { p.rec = .Some(macwispr.recorder.open(a.folder)) }
 }
 
-pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+/// The app is about to quit: what is being recorded is saved.
+pub fn quitting(mut p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    let .Some(r) = std.mem.take(mut p.rec) else { return }
+    macwispr.recorder.quit(mut r)
+}
 
-pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+/// Starts or stops recording; also for the menu bar.
+pub fn toggle(mut p: Page, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    launch(mut p, a)
+    let .Some(r) = std.mem.take(mut p.rec) else { return }
+    let c = if r.recording() { macwispr.recorder.stop(mut r) } else {
+        macwispr.recorder.start(mut r, switched("meetingRecordMicrophone"), switched("meetingRecordSystemAudio"), a.settings.mic)
+    }
+    p.rec = .Some(move r)
+    after(mut p, mut a, c)
+}
 
-pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+/// An event from `macwispr.recorder.FIRST_EVENT` to `LAST_EVENT`, also while another page or no window is open. 
+pub fn on_event(mut p: Page, mut a: macwispr.app.App, kind: u32, value: f64, text: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    let .Some(r) = std.mem.take(mut p.rec) else { return }
+    let c = macwispr.recorder.on_event(mut r, kind, value, text)
+    p.rec = .Some(move r)
+    after(mut p, mut a, c)
+}
 
-pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
+/// Tells the menu bar, and plays the sounds of a dictation.
+priv fn after(mut p: Page, mut a: macwispr.app.App, c: macwispr.recorder.Chime) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.rec is .Some(r) {
+        a.meeting = r.recording()
+        a.meeting_time = if a.meeting { r.elapsed.clone() } else { "" }
+    }
+    look(mut p)
+    if c == .Quiet || !a.settings.sounds { return }
+    let name = if c == .Started { a.settings.start.clone() } else { a.settings.stop.clone() }
+    if name != "None" { macwispr.host.Host.sound(std.bytes.of_str(name), a.settings.volume * 0.55) }
+}
+
+priv fn switched(name: str) -> bool needs { macwispr.ui.Screen } {
+    let b = Vec.filled<u8>(16, 0)
+    let n = macwispr.host.Host.setting(std.bytes.of_str(name), mut b)
+    n < 0 || (n == 1 && b[0] == 49)
+}
+
+// ---- What is shown -----------------------------------------------------------------------------------------------
+
+pub fn opened(mut p: Page, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    launch(mut p, a)
+    let r = std.mem.take(mut p.rec)
+    if move r is .Some(now) {
+        macwispr.recorder.reload(mut now)
+        p.rec = .Some(move now)
+    }
+    p.top = 0.0
+    p.scrolled = 0.0
+    p.linked = ""
+    if p.chosen.is_empty() { p.newest = "" }
+    look(mut p)
+}
+
+/// Follows the recorder: chooses a new meeting, and reads the transcript when something changed.
+priv fn look(mut p: Page) needs { macwispr.ui.Screen, std.sys.Fs } {
+    let .Some(r) = p.rec else { return }
+    if r.changes == p.seen && !p.newest.is_empty() { return }
+    p.seen = r.changes
+    let first = if r.meetings.is_empty() { "" } else { r.meetings[0].id.clone() }
+    let new = first != p.newest
+    p.newest = first.clone()
+    if new && !first.is_empty() && (r.recording() || p.chosen.is_empty()) { choose(mut p, first); return }
+    if macwispr.recorder.find(r, p.chosen) is .None { p.chosen = ""; p.renaming = .None }
+    fill(mut p)
+}
+
+priv fn choose(mut p: Page, id: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.chosen != id { p.renaming = .None }
+    p.chosen = id.clone()
+    fill(mut p)
+}
+
+/// Transcript and sound of the chosen meeting.
+priv fn fill(mut p: Page) needs { macwispr.ui.Screen, std.sys.Fs } {
+    p.blocks.clear()
+    p.plain = ""
+    let .Some(r) = p.rec else { return }
+    let found = macwispr.recorder.find(r, p.chosen)
+    let sound = if found is .Some(i) && r.meetings[i].state() == .Done { "${macwispr.recorder.path(r, p.chosen)}/audio.m4a" } else { "" }
+    // A failed second try leaves the sound of the first.
+    if found is .Some(i) && sound.is_empty() && r.meetings[i].state() != .Recording && r.meetings[i].state() != .Processing {
+        sound = "${macwispr.recorder.path(r, p.chosen)}/audio.m4a"
+    }
+    if sound != p.playing {
+        p.playing = sound.clone()
+        p.sound = macwispr.recorder.Sound.play_open(std.bytes.of_str(sound))
+    }
+    let .Some(i) = found else { return }
+    let m = r.meetings[i]
+    let text = match m.state() {
+        .Recording => "Recording… the transcript appears after you stop."
+        .Processing => "Transcribing on this Mac…"
+        _ => {
+            p.plain = if macwispr.recorder.transcript(r, m.id) is .Some(t) { macwispr.meeting.plain(m, t) } else { "" }
+            if p.plain.is_empty() { "No transcript." } else { p.plain.clone() }
+        }
+    }
+    let block = ""
+    for part in text.split("\n\n") {
+        if block.len() > 3000 { p.blocks.push(Block { text: std.mem.take(mut block) }) }
+        if !block.is_empty() { block.push("\n\n") }
+        block.push(part)
+    }
+    p.blocks.push(Block { text: move block })
+}
+
+pub fn draw(mut p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    p.scrolled = f.top
+    // Scrolled back up: the meeting comes along, so nothing is empty above it.
+    if f.top < p.top { p.top = f.top }
+    let r = std.mem.take(mut p.rec)
+    let tall = f.h
+    if move r is .Some(now) {
+        let bar = record_bar(now, f)
+        macwispr.ui.line(0.0, bar, f.w)
+        let left = list(p, now, bar + 1.0, f)
+        let right = if macwispr.recorder.find(now, p.chosen) is .Some(i) { detail(mut p, now, i, bar + 1.0 + p.top, f) } else { agents(p, now, bar + 1.0 + p.top, f) }
+        tall = std.f64.max(f.h, std.f64.max(left, right))
+        macwispr.paint.Paint.fill(LIST_W, bar + 1.0, 1.0, tall - bar - 1.0, 0.0, 0.0, macwispr.paint.SEPARATOR, 1.0)
+        p.rec = .Some(move now)
+    }
+    tall
+}
+
+/// A symbol and wrapped text. Returns the height.
+priv fn note(icon: str, s: str, x: f64, y: f64, w: f64, size: f64, ink: u32) -> f64 needs { macwispr.paint.Paint } {
+    let line = macwispr.ui.height(size, 0)
+    macwispr.ui.symbol(icon, x + 6.0, y + line / 2.0, size, 0, ink)
+    macwispr.ui.para(s, x + 18.0, y, w - 18.0, size, 0, ink)
+}
+
+/// Returns its height.
+priv fn record_bar(r: macwispr.recorder.Recorder, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen } {
+    let mid: f64 = 26.0
+    let on = r.recording()
+    // The main button, drawn here: a real one in the accent colour would also be pressed by Return.
+    let over = f.hover == RECORD
+    let w: f64 = 156.0
+    let title = if on { "Stop Recording" } else { "Record Meeting" }
+    macwispr.paint.Paint.fill(12.0, mid - 14.0, w, 28.0, 6.0, 6.0, if on { RED } else { macwispr.paint.ACCENT }, if over && f.down { 0.75 } else { if over { 0.92 } else { 1.0 } })
+    let tw = macwispr.ui.width(title, 13.0, 0)
+    macwispr.ui.symbol(if on { "stop.circle.fill" } else { "record.circle" }, 12.0 + (w - tw) / 2.0 - 3.0, mid, 13.0, 0, macwispr.paint.WHITE)
+    let _ = macwispr.ui.text_mid(title, 12.0 + (w - tw) / 2.0 + 9.0, mid, 13.0, 0, macwispr.paint.WHITE)
+    macwispr.paint.Paint.hit(RECORD, 12.0, mid - 14.0, w, 28.0, std.bytes.of_str(title))
+    let x = 12.0 + w + 12.0
+    if r.current is .Some(m) {
+        x += macwispr.ui.text_mid(r.elapsed, x, mid, 15.0, macwispr.paint.SEMIBOLD + macwispr.paint.ROUNDED + macwispr.paint.TABULAR, RED) + 12.0
+        x += meter("Mic", macwispr.recorder.Sound.level(0), m.recordMicrophone, x, mid) + 12.0
+        x += meter("Apps", macwispr.recorder.Sound.level(1), m.recordSystemAudio, x, mid)
+    } else {
+        macwispr.ui.Ui.toggle(MIC, x, mid, if switched("meetingRecordMicrophone") { 1 } else { 0 }, std.bytes.of_str("Microphone"), macwispr.ui.CHECKBOX)
+        x += 20.0 + macwispr.ui.width("Microphone", 13.0, 0) + 12.0
+        macwispr.ui.Ui.toggle(APPS, x, mid, if switched("meetingRecordSystemAudio") { 1 } else { 0 }, std.bytes.of_str("Other apps"), macwispr.ui.CHECKBOX)
+        x += 20.0 + macwispr.ui.width("Other apps", 13.0, 0)
+    }
+    let title = std.bytes.of_str("Agents")
+    let right = f.w - 12.0
+    macwispr.ui.Ui.button(AGENTS, right, mid, 0.0, title, std.bytes.of_str("Let Claude Code, Cursor, Grok and other agents read your meetings and dictation history"), macwispr.ui.RIGHT)
+    right -= macwispr.ui.Ui.button_width(title, 0) + 12.0
+    let h: f64 = 52.0
+    if !r.status.is_empty() && !on {
+        // Below the bar when the window is narrow.
+        let room = right - x - 12.0
+        let sw = macwispr.ui.width(r.status, 10.0, 0)
+        if sw <= room { macwispr.ui.text_right(r.status, right, mid, 10.0, 0, macwispr.paint.SECONDARY) }
+        else { let _ = macwispr.ui.text(r.status, 12.0, h - 4.0, 10.0, 0, macwispr.paint.SECONDARY); h += 18.0 }
+    }
+    if !r.error.is_empty() { h += note("exclamationmark.circle.fill", r.error, 12.0, h - 4.0, f.w - 24.0, 10.0, macwispr.paint.SECONDARY) + 8.0 }
+    h
+}
+
+priv fn meter(name: str, level: f64, on: bool, x: f64, mid: f64) -> f64 needs { macwispr.paint.Paint } {
+    let w = macwispr.ui.text_mid(name, x, mid, 10.0, 0, if on { macwispr.paint.SECONDARY } else { macwispr.paint.TERTIARY }) + 4.0
+    let dim: f64 = if on { 1.0 } else { 0.3 }
+    macwispr.paint.Paint.fill(x + w, mid - 2.5, 50.0, 5.0, 2.5, 2.5, macwispr.paint.PRIMARY, 0.1 * dim)
+    let part = std.f64.min(1.0, std.f64.sqrt(std.f64.max(0.0, level)) * 2.5) * 50.0
+    if part >= 1.0 { macwispr.paint.Paint.fill(x + w, mid - 2.5, part, 5.0, 2.5, 2.5, macwispr.paint.GREEN, dim) }
+    w + 50.0
+}
+
+priv fn badge(m: macwispr.meeting.Meta) -> (str, u32) {
+    match m.state() {
+        .Recording => ("● Recording", RED)
+        .Processing => ("Transcribing…", macwispr.paint.ORANGE)
+        .Done => ("", 0)
+        .Failed => ("Not transcribed", macwispr.paint.EMBER)
+        .Interrupted => ("Interrupted", macwispr.paint.ORANGE)
+    }
+}
+
+/// The context menu of a meeting; `on_value` finds the line by its words.
+priv fn menu(r: macwispr.recorder.Recorder, i: u64) -> str {
+    let s = "Show in Finder"
+    if macwispr.recorder.can_retry(r, i) { s.push("\nTranscribe Again") }
+    if !macwispr.recorder.busy(r, r.meetings[i].id) { s.push("\n-\nMove to Trash") }
+    s
+}
+
+/// Centered text that wraps at spaces. Returns the height.
+priv fn centered(s: str, mid: f64, y: f64, w: f64, size: f64, style: u32, ink: u32) -> f64 needs { macwispr.paint.Paint } {
+    let at = y
+    let line = ""
+    for word in s.split(" ") {
+        let more = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && macwispr.ui.width(more, size, style) > w {
+            macwispr.ui.text_center(line, mid, at, size, style, ink)
+            at += macwispr.ui.height(size, style)
+            line = word.clone()
+        } else { line = move more }
+    }
+    macwispr.ui.text_center(line, mid, at, size, style, ink)
+    at + macwispr.ui.height(size, style) - y
+}
+
+/// Returns where it ends.
+priv fn list(p: Page, r: macwispr.recorder.Recorder, y: f64, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen } {
+    let mid = LIST_W / 2.0
+    if r.meetings.is_empty() {
+        let top = y + (f.h - y) / 2.0 - 100.0
+        macwispr.ui.symbol("person.2.wave.2", mid, top + 20.0, 40.0, 0, macwispr.paint.TERTIARY)
+        top += 62.0
+        top += centered("No meetings yet", mid, top, LIST_W - 40.0, 26.0, macwispr.paint.BOLD, macwispr.paint.SECONDARY) + 10.0
+        return top + centered("Record a call or an in-person meeting. Audio and transcript stay on this Mac.", mid, top, LIST_W - 40.0, 13.0, 0, macwispr.paint.SECONDARY)
+    }
+    let one = macwispr.ui.height(13.0, macwispr.paint.MEDIUM)
+    let two = macwispr.ui.height(11.0, 0)
+    let h = one + 2.0 + two + 14.0
+    let at = y + 8.0
+    for i in 0..r.meetings.len() {
+        if at + h < f.top - 300.0 || at > f.top + f.h + 300.0 { at += h; continue }
+        let m = r.meetings[i]
+        let id = LIST + i.to_u32()
+        let on = m.id == p.chosen
+        if on { macwispr.paint.Paint.fill(10.0, at, LIST_W - 20.0, h, 6.0, 6.0, macwispr.paint.ACCENT, 1.0) }
+        else { if f.hover == id { macwispr.paint.Paint.fill(10.0, at, LIST_W - 20.0, h, 6.0, 6.0, macwispr.paint.PRIMARY, 0.05) } }
+        let title = std.bytes.of_str(m.title)
+        macwispr.paint.Paint.para(title, 18.0, at + 7.0, LIST_W - 36.0, 13.0, macwispr.paint.MEDIUM, if on { macwispr.paint.WHITE } else { macwispr.paint.PRIMARY }, 1.0, 0.0, 1)
+        let below = at + 7.0 + one + 2.0 + two / 2.0
+        let tw = macwispr.ui.text_mid(macwispr.meeting.clock(m.durationSeconds), 18.0, below, 11.0, macwispr.paint.TABULAR, if on { macwispr.paint.WHITE } else { macwispr.paint.SECONDARY })
+        let (word, ink) = badge(m)
+        if !word.is_empty() { let _ = macwispr.ui.text_mid(word, 24.0 + tw, below, 11.0, 0, if on { macwispr.paint.WHITE } else { ink }) }
+        // A tab would end the name of the hit.
+        macwispr.paint.Paint.hit(id, 10.0, at, LIST_W - 20.0, h, std.bytes.of_str("${m.title.replace("\t", " ")}${if on { ", selected" } else { "" }}\t\t${menu(r, i)}"))
+        at += h
+    }
+    at + 8.0
+}
+
+/// Returns where it ends.
+priv fn detail(mut p: Page, r: macwispr.recorder.Recorder, i: u64, y: f64, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen } {
+    let m = r.meetings[i]
+    let x = LIST_W + 1.0 + 16.0
+    let w = f.w - x - 16.0
+    let right = f.w - 16.0
+    let at = y + 16.0
+    let symbol = macwispr.ui.SYMBOL + macwispr.ui.RIGHT
+    macwispr.ui.Ui.button(FOLDER, right, at + 11.0, 24.0, std.bytes.of_str("folder"), std.bytes.of_str("Show in Finder"), symbol)
+    macwispr.ui.Ui.button(COPY, right - 30.0, at + 11.0, 24.0, std.bytes.of_str("doc.on.doc"), std.bytes.of_str("Copy transcript"), symbol + (if p.plain.is_empty() { macwispr.ui.DISABLED } else { 0 }))
+    if p.renaming is .Some(t) {
+        let cancel = std.bytes.of_str("Cancel")
+        let cw = macwispr.ui.Ui.button_width(cancel, macwispr.ui.SMALL)
+        macwispr.ui.Ui.button(KEEP, right - 60.0, at + 11.0, 0.0, cancel, cancel, macwispr.ui.SMALL + macwispr.ui.ESCAPE + macwispr.ui.RIGHT)
+        macwispr.ui.Ui.field(TITLE, x, at, w - 68.0 - cw, 22.0, std.bytes.of_str(t), std.bytes.of_str("Title"), std.bytes.of_str("Title"), macwispr.ui.FOCUS)
+        at += 22.0
+    } else {
+        macwispr.ui.Ui.button(RENAME, right - 60.0, at + 11.0, 24.0, std.bytes.of_str("pencil"), std.bytes.of_str("Rename"), symbol)
+        let t = std.bytes.of_str(m.title)
+        macwispr.paint.Paint.para(t, x, at, w - 96.0, 17.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY, 1.0, 0.0, 3)
+        at += std.f64.max(22.0, macwispr.paint.Paint.para_height(t, w - 96.0, 17.0, macwispr.paint.SEMIBOLD, 0.0, 3))
+    }
+    at += 12.0
+    at += macwispr.ui.para("${macwispr.recorder.date(macwispr.recorder.LONG, macwispr.history.unix(m.startedAt))} · ${macwispr.meeting.clock(m.durationSeconds)} · ${m.wordCount} words", x, at, w, 10.0, 0, macwispr.paint.SECONDARY) + 12.0
+    if m.warnings is .Some(all) { for s in all { at += note("exclamationmark.triangle.fill", s, x, at, w, 10.0, macwispr.paint.ORANGE) + 12.0 } }
+    if m.error is .Some(s) { at += note("exclamationmark.circle.fill", s, x, at, w, 12.0, macwispr.paint.SECONDARY) + 12.0 }
+    if (m.state() == .Interrupted || m.state() == .Failed) && macwispr.recorder.can_retry(r, i) {
+        macwispr.ui.Ui.button(RETRY, x, at + 11.0, 0.0, std.bytes.of_str("Transcribe Recording"), std.bytes.of_str("Transcribe Recording"), 0)
+        at += 22.0 + 12.0
+    }
+    if p.sound >= 0.0 {
+        let title = std.bytes.of_str(if macwispr.recorder.Sound.playing() == 1 { "Pause" } else { "Play Recording" })
+        macwispr.ui.Ui.button(PLAY, x, at + 11.0, 0.0, title, title, 0)
+        let _ = macwispr.ui.text_mid("${macwispr.meeting.clock(macwispr.recorder.Sound.position())} / ${macwispr.meeting.clock(p.sound)}", x + macwispr.ui.Ui.button_width(title, 0) + 8.0, at + 11.0, 10.0, macwispr.paint.TABULAR, macwispr.paint.SECONDARY)
+        at += 22.0 + 12.0
+    }
+    if p.width != w { p.width = w; for b in mut p.blocks { b.h = 0.0 } }
+    for k in 0..p.blocks.len() {
+        if p.blocks[k].h == 0.0 { p.blocks[k].h = macwispr.paint.Paint.para_height(std.bytes.of_str(p.blocks[k].text), w, 13.0, 0, 3.0, 0) }
+        let h = p.blocks[k].h
+        if at + h > f.top - 300.0 && at < f.top + f.h + 300.0 { macwispr.ui.Ui.label(TEXTS + k.to_u32(), x, at, w, h + 16.0, std.bytes.of_str(p.blocks[k].text), 13.0, 0, 0, 3.0) }
+        // An empty line between two blocks. The label is a little higher than its text, or AppKit leaves out the last line.
+        at += h + macwispr.ui.height(13.0, 0) + 6.0
+    }
+    at
+}
+
+// ---- Agents ----------------------------------------------------------------------------------------------------------
+
+/// Text of a program with a button to copy it. Returns the height.
+priv fn code(s: str, label: u32, copy: u32, x: f64, y: f64, w: f64) -> f64 needs { macwispr.ui.Screen } {
+    let b = std.bytes.of_str(s)
+    let tw = w - 16.0 - 28.0
+    let h = macwispr.paint.Paint.para_height(b, tw, 11.0, macwispr.paint.MONO, 0.0, 0)
+    macwispr.paint.Paint.fill(x, y, w, h + 22.0, 6.0, 6.0, macwispr.paint.PRIMARY, 0.05)
+    macwispr.ui.Ui.label(label, x + 8.0, y + 8.0, tw, h + 14.0, b, 11.0, macwispr.paint.MONO, 0, 0.0)
+    macwispr.ui.Ui.button(copy, x + w - 6.0, y + 17.0, 22.0, std.bytes.of_str("doc.on.doc"), std.bytes.of_str("Copy"), macwispr.ui.SYMBOL + macwispr.ui.RIGHT)
+    h + 22.0
+}
+
+/// Returns where it ends.
+priv fn agents(p: Page, r: macwispr.recorder.Recorder, y: f64, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen } {
+    let x = LIST_W + 1.0 + 16.0
+    let w = f.w - x - 16.0
+    let at = y + 16.0
+    macwispr.ui.symbol("sparkles", x + 8.0, at + 9.0, 15.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    let _ = macwispr.ui.text("AI agent access", x + 25.0, at, 15.0, macwispr.paint.SEMIBOLD, macwispr.paint.PRIMARY)
+    at += macwispr.ui.height(15.0, macwispr.paint.SEMIBOLD) + 12.0
+    at += macwispr.ui.para("Claude Code, Cursor, Grok, Codex, and other agents can read your dictation history and meetings (transcripts and audio) through the bundled macwispr tool. Access is read-only and local; nothing leaves this Mac.", x, at, w, 12.0, 0, macwispr.paint.SECONDARY) + 12.0
+    let head = macwispr.ui.height(13.0, macwispr.paint.BOLD) + 12.0
+    let _ = macwispr.ui.text("MCP server config", x, at, 13.0, macwispr.paint.BOLD, macwispr.paint.PRIMARY)
+    at += head
+    at += code(macwispr.meeting.mcp(macwispr.recorder.tool_or_usual()), CONFIG, COPY_CONFIG, x, at, w) + 12.0
+    let _ = macwispr.ui.text("Command line", x, at, 13.0, macwispr.paint.BOLD, macwispr.paint.PRIMARY)
+    at += head
+    at += code(LINES, COMMANDS, COPY_COMMANDS, x, at, w) + 12.0
+    let there = macwispr.recorder.tool().is_some()
+    let title = std.bytes.of_str(if macwispr.recorder.Local.tool_linked() == 1 { "Reinstall Command" } else { "Install Command" })
+    macwispr.ui.Ui.button(INSTALL, x, at + 11.0, 0.0, title, std.bytes.of_str("Links `macwispr` into ~/.local/bin"), if there { 0 } else { macwispr.ui.DISABLED })
+    at += 22.0 + 8.0
+    let data = std.bytes.of_str("Open Data Folder")
+    macwispr.ui.Ui.button(DATA, x, at + 11.0, 0.0, data, data, 0)
+    at += 22.0 + 12.0
+    if !p.linked.is_empty() { at += macwispr.ui.para(p.linked, x, at, w, 10.0, 0, macwispr.paint.SECONDARY) + 12.0 }
+    let place = "Files: ${r.folder} — see AGENTS.md there."
+    let h = macwispr.ui.para_height(place, w, 10.0, 0)
+    macwispr.ui.Ui.label(PLACE, x, at, w, h + 2.0, std.bytes.of_str(place), 10.0, 0, 1, 0.0)
+    at + h + 16.0
+}
+
+// ---- What the user does ------------------------------------------------------------------------------------------------
+
+pub fn on_hit(mut p: Page, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id == RECORD { toggle(mut p, mut a); return }
+    let .Some(r) = std.mem.take(mut p.rec) else { return }
+    let folder = macwispr.recorder.path(r, p.chosen)
+    match id {
+        AGENTS => { p.chosen = ""; p.renaming = .None; p.top = p.scrolled }
+        RENAME => if macwispr.recorder.find(r, p.chosen) is .Some(i) { p.renaming = .Some(r.meetings[i].title.clone()) }
+        KEEP => p.renaming = .None
+        COPY => macwispr.host.Host.copy(std.bytes.of_str(p.plain), 0)
+        FOLDER => if !p.chosen.is_empty() { macwispr.recorder.Local.reveal(std.bytes.of_str(folder)) }
+        RETRY => macwispr.recorder.retry(mut r, p.chosen)
+        PLAY => macwispr.recorder.Sound.play_toggle()
+        COPY_CONFIG => macwispr.host.Host.copy(std.bytes.of_str(macwispr.meeting.mcp(macwispr.recorder.tool_or_usual())), 0)
+        COPY_COMMANDS => macwispr.host.Host.copy(std.bytes.of_str(LINES), 0)
+        INSTALL => p.linked = macwispr.recorder.link_tool()
+        DATA => macwispr.recorder.Local.open_folder(std.bytes.of_str(r.folder))
+        _ => {}
+    }
+    let pick = if id >= LIST && id < TEXTS && (id - LIST).to_u64() < r.meetings.len() { r.meetings[(id - LIST).to_u64()].id.clone() } else { "" }
+    p.rec = .Some(move r)
+    if !pick.is_empty() {
+        p.top = p.scrolled
+        choose(mut p, pick)
+    }
+    look(mut p)
+}
+
+pub fn on_value(mut p: Page, mut _a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id == MIC { macwispr.settings.save_switch("meetingRecordMicrophone", value == "1") }
+    if id == APPS { macwispr.settings.save_switch("meetingRecordSystemAudio", value == "1") }
+    let .Some(r) = std.mem.take(mut p.rec) else { return }
+    if id == TITLE && value == "return" && p.renaming is .Some(t) {
+        macwispr.recorder.rename(mut r, p.chosen, t)
+        p.renaming = .None
+    }
+    let i = if id >= LIST { (id - LIST).to_u64() } else { r.meetings.len() }
+    if i < r.meetings.len() {
+        let which = r.meetings[i].id.clone()
+        let lines = menu(r, i).split("\n")
+        match lines.get_cloned(std.num.parse_u64(value) ?? 99) ?? "" {
+            "Show in Finder" => macwispr.recorder.Local.reveal(std.bytes.of_str(macwispr.recorder.path(r, which)))
+            "Transcribe Again" => macwispr.recorder.retry(mut r, which)
+            "Move to Trash" => macwispr.recorder.delete(mut r, which)
+            _ => {}
+        }
+    }
+    p.rec = .Some(move r)
+    look(mut p)
+}
+
+pub fn on_text(mut p: Page, mut _a: macwispr.app.App, id: u32, text: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id == TITLE && p.renaming.is_some() { p.renaming = .Some(text.clone()) }
+}
+
+pub fn on_scroll(mut p: Page, mut _a: macwispr.app.App, top: f64) needs { macwispr.ui.Screen, std.sys.Fs } { p.scrolled = top }
 
 pub fn tick(mut _p: Page, mut _a: macwispr.app.App) -> bool needs { macwispr.ui.Screen, std.sys.Fs } { false }
-
-// Besides the page: recording goes on while another page, or no window, is shown.
-
-/// "Record Meeting" and "Stop Meeting Recording" in the menu bar panel. Keep `a.meeting` and `a.meeting_time` up to date;
-/// while `a.meeting` is true, `tick` runs every second even when the page is not shown.
-pub fn toggle(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
-/// Events 40 to 59 are for the native code of meetings.
-pub fn on_event(mut _p: Page, mut _a: macwispr.app.App, _kind: u32, _value: f64, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
-
-/// The app is about to quit: save what is being recorded.
-pub fn quitting(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}

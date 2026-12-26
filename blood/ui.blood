@@ -67,7 +67,7 @@ pub extern service Ui {
 }
 
 /// Everything a page may use, besides files.
-pub bundle Screen = { macwispr.paint.Paint, macwispr.ui.Ui, macwispr.host.Host }
+pub bundle Screen = { macwispr.paint.Paint, macwispr.ui.Ui, macwispr.host.Host, macwispr.recorder.Local, macwispr.recorder.Sound }
 
 pub const PAGE: u32 = 2
 pub const SIDEBAR: u32 = 3

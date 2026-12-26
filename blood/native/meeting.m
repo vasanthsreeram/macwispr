@@ -574,10 +574,66 @@ static NSError *unpack(NSString *from, NSString *to) {
 // THE ONE PLACE THAT NEEDS THE SPEECH ENGINE.
 // Reads `pcm` (raw 16 kHz mono 16-bit, no header), calls `part` with seconds and text for every stretch of speech in order,
 // and `done` with 0 to 1. Returns nil when all of it is transcribed. Runs on the work queue and may block it.
-// To connect: call the long-audio function of the engine here. It must return start and end times, or every line of a meeting is at 0:00.
+//
+// mw_transcribe (transcribe.h) gives one text for the whole file, so the track becomes one line at 0:00. When the call that
+// reports every part with its times is there, use it here: seconds are samples / 16000.
+static volatile int g_cancel;
+
+#if __has_include("transcribe.h")
+#include "transcribe.h"
+
+static void report(double share, void *ctx) { ((__bridge void (^)(double))ctx)(share); }
+
+// The engine reads WAV files: the same samples behind a header, beside the recording, for as long as it takes.
+static NSString *as_wav(NSString *pcm, NSError **error) {
+    NSString *path = [pcm.stringByDeletingPathExtension stringByAppendingString:@".part.wav"];
+    int from = open(pcm.fileSystemRepresentation, O_RDONLY | O_CLOEXEC), to = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    bool ok = from >= 0 && to >= 0;
+    if (ok) {
+        uint32_t size = (uint32_t)MIN(lseek(from, 0, SEEK_END) & ~1LL, (off_t)0xFFFFFF00);
+        lseek(from, 0, SEEK_SET);
+        struct __attribute__((packed)) { char riff[4]; uint32_t all; char wave[8]; uint32_t n; uint16_t format, channels; uint32_t rate, bytes; uint16_t frame, bits; char data[4]; uint32_t size; } head =
+            {{'R','I','F','F'}, size + 36, {'W','A','V','E','f','m','t',' '}, 16, 1, 1, 16000, 32000, 2, 16, {'d','a','t','a'}, size};
+        ok = write_all(to, &head, sizeof head);
+        void *block = malloc(1 << 20);
+        for (uint32_t left = size; ok && left;) {
+            ssize_t k = read(from, block, MIN(left, 1u << 20));
+            if (k <= 0) { ok = false; break; }
+            ok = write_all(to, block, (size_t)k);
+            left -= (uint32_t)k;
+        }
+        free(block);
+    }
+    if (!ok) *error = problem(@(strerror(errno)));
+    if (from >= 0) close(from);
+    if (to >= 0) close(to);
+    if (!ok) unlink(path.fileSystemRepresentation);
+    return ok ? path : nil;
+}
+
+static NSError *transcribe_file(NSString *pcm, void (^part)(double from, double to, NSString *text), void (^done)(double share)) {
+    NSError *error = nil;
+    NSString *wav = as_wav(pcm, &error);
+    if (!wav) return error;
+    char *text = NULL;
+    int32_t code = mw_transcribe(NULL, 0, wav.fileSystemRepresentation, "auto", &g_cancel, report, (__bridge void *)done, &text);
+    unlink(wav.fileSystemRepresentation);
+    if (code == 0 && text) {
+        NSDictionary *about = [NSFileManager.defaultManager attributesOfItemAtPath:pcm error:nil];
+        part(0, about.fileSize / 2 / kRate, @(text) ?: @"");
+    }
+    mw_free_text(text);
+    static NSString *const why[] = {nil, @"The speech model could not be loaded.", @"The recording could not be read.", @"The speech engine failed.", @"out of memory", @"cancelled"};
+    return code == 0 ? nil : problem(code > 0 && code < 6 ? why[code] : @"The speech engine failed.");
+}
+#else
 static NSError *transcribe_file(NSString *pcm, void (^part)(double from, double to, NSString *text), void (^done)(double share)) {
     return problem(@"Meeting transcription is not connected to the speech engine yet.");
 }
+#endif
+
+// The app is about to quit: whoever transcribes should stop. The meeting is offered again at the next start.
+void mw_meeting_cancel(void) { g_cancel = 1; }
 
 // Transcribes one source of the meeting in `dir`. Answers with EV_PART "from to text" and EV_PROGRESS, then EV_TRACK with an error or nothing.
 void mw_meeting_transcribe(const uint8_t *path, uint64_t n, uint32_t source) {

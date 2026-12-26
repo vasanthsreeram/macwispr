@@ -11,7 +11,7 @@ Package {
             c_flags: ["-fobjc-arc", "-std=c23"]
             libs: ["cohere"]
             ld_flags: ["-Lnative/engine"]
-            frameworks: ["AppKit", "AVFoundation", "ApplicationServices", "Carbon", "Metal", "Accelerate", "Foundation", "QuartzCore", "Security", "CoreAudio"]
+            frameworks: ["AppKit", "AVFoundation", "ApplicationServices", "Carbon", "Metal", "Accelerate", "Foundation", "QuartzCore", "Security", "CoreAudio", "AudioToolbox"]
         }
     }
 }

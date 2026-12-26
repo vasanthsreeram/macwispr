@@ -1,22 +1,310 @@
-/// History: every dictation, by day, with search. A placeholder; the interface is in `ui.blood`.
+/// History: every dictation, by day, with search, copy, edit and delete.
 namespace macwispr.history_page
 
-pub struct Page {}
+/// A heading or a dictation, and where it is.
+@derive(Copy) struct Row {
+    /// The entry; for a heading, the first one below it.
+    entry: u64
+    heading: bool = false
+    /// Words of the day, for a heading.
+    words: u64 = 0
+    y: f64 = 0.0
+    h: f64 = 0.0
+}
+
+pub struct Page {
+    entries: Vec<macwispr.history.Entry> = []
+    days: Vec<i64> = []
+    query: str = ""
+    rows: Vec<Row> = []
+    /// Height of each entry's text for `width`: a guess until the entry comes into sight, so that a long history opens at once.
+    texts: Vec<f64> = []
+    exact: Vec<bool> = []
+    width: f64 = 0.0
+    /// The rows are to be made and placed again.
+    stale: bool = true
+    seen: u64 = 0
+    editing: Option<u64> = .None
+    draft: str = ""
+    /// The entry that is about to be deleted.
+    doomed: str = ""
+    /// The row under the pointer and the last hit that said so.
+    over: Option<u64> = .None
+    hover: u32 = 0
+}
 
 pub fn new() -> Page { Page {} }
 
-pub fn opened(mut _p: Page, mut _a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {}
+const SEARCH: u32 = 1000
+const SAVE: u32 = 1001
+const CANCEL: u32 = 1002
+const EDITOR: u32 = 1003
+const DELETE: u32 = 1004
+/// Eight numbers for every entry: the row, its buttons, its text.
+const ROWS: u32 = 2000
+const COPY: u32 = 1
+const EDIT: u32 = 2
+const REMOVE: u32 = 3
+const TEXT: u32 = 4
 
-pub fn draw(mut _p: Page, mut _a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
-    let (x, _) = macwispr.ui.column(f, 760.0, 32.0)
-    24.0 + macwispr.ui.header("clock.fill", "History", "Not built yet.", x, 24.0) + 24.0
+pub fn opened(mut p: Page, mut a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    p.query = ""
+    p.editing = .None
+    p.over = .None
+    macwispr.ui.Ui.search(SEARCH, std.bytes.of_str("Search dictations"))
+    reload(mut p, a)
 }
 
-pub fn on_hit(mut _p: Page, mut _a: macwispr.app.App, _id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {}
+priv fn reload(mut p: Page, a: macwispr.app.App) needs { macwispr.ui.Screen, std.sys.Fs } {
+    // Somebody who is correcting a text keeps the right one when a new dictation arrives.
+    let editing = if p.editing is .Some(i) { p.entries[i].id.clone() } else { "" }
+    p.editing = .None
+    p.over = .None
+    p.entries = macwispr.history.parse(std.sys.Fs.read_text(a.history_path()) ?? "")
+    p.days.clear()
+    for i in 0..p.entries.len() {
+        p.days.push(macwispr.recorder.Local.day(macwispr.history.unix(p.entries[i].timestamp)))
+        if !editing.is_empty() && p.entries[i].id == editing { p.editing = .Some(i) }
+    }
+    p.width = 0.0
+    p.seen = a.dictations
+    p.stale = true
+}
 
-pub fn on_value(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _value: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+/// Which dictations are shown, under the heading of their day.
+priv fn choose(mut p: Page) needs { macwispr.ui.Screen } {
+    let q = std.bytes.of_str(p.query.trim())
+    p.rows.clear()
+    let day: i64 = -1
+    let heading: u64 = 0
+    for i in 0..p.entries.len() {
+        let e = p.entries[i]
+        if e.text.trim().is_empty() { continue }
+        if !q.is_empty() && macwispr.recorder.Local.has(std.bytes.of_str(e.text), q) == 0 { continue }
+        if p.days[i] != day || p.rows.is_empty() {
+            day = p.days[i]
+            heading = p.rows.len()
+            p.rows.push(Row { entry: i, heading: true })
+        }
+        p.rows[heading].words += e.wordCount
+        p.rows.push(Row { entry: i })
+    }
+}
 
-pub fn on_text(mut _p: Page, mut _a: macwispr.app.App, _id: u32, _text: str) needs { macwispr.ui.Screen, std.sys.Fs } {}
+const GAP: f64 = 2.0
+const SIDE: f64 = 20.0
+/// The time, and the space after it.
+const TIME: f64 = 70.0
+/// Three buttons at the right.
+const BUTTONS: f64 = 90.0
+const HEADING: f64 = 34.0
+
+priv fn editor_height(p: Page, wide: f64) -> f64 needs { macwispr.ui.Screen } {
+    std.f64.clamp(macwispr.ui.para_height(p.draft, wide - 14.0, 13.0, 0) + 20.0, 60.0, 140.0) + 12.0
+}
+
+/// Measures the rows in sight. True when one was not as high as it was guessed to be.
+priv fn measure(mut p: Page, from: f64, to: f64) -> bool needs { macwispr.ui.Screen } {
+    let changed = false
+    let i = first(p, from)
+    while i < p.rows.len() && p.rows[i].y < to {
+        let e = p.rows[i].entry
+        if !p.rows[i].heading && !p.exact[e] {
+            let h = macwispr.paint.Paint.para_height(std.bytes.of_str(p.entries[e].text), p.width, 13.0, 0, GAP, 0)
+            if h != p.texts[e] { changed = true }
+            p.texts[e] = h
+            p.exact[e] = true
+        }
+        i += 1
+    }
+    changed
+}
+
+/// The first row that ends below `top`.
+priv fn first(p: Page, top: f64) -> u64 {
+    let low: u64 = 0
+    let high = p.rows.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if p.rows[mid].y + p.rows[mid].h < top { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// Where every row goes.
+priv fn place(mut p: Page, wide: f64) needs { macwispr.ui.Screen } {
+    if p.width != wide {
+        p.width = wide
+        p.exact = Vec.filled<bool>(p.entries.len(), false)
+        p.texts.clear()
+        let line = macwispr.ui.height(13.0, 0)
+        for e in p.entries {
+            // About 6.6 points a letter.
+            let lines: f64 = 0.0
+            for part in e.text.split("\n") { lines += std.f64.max(1.0, (part.len().to_f64() * 6.6 / wide).ceil()) }
+            p.texts.push(lines * (line + GAP) - GAP)
+        }
+    }
+    let small = macwispr.ui.height(11.0, 0)
+    let y: f64 = 8.0
+    for i in 0..p.rows.len() {
+        let r = p.rows[i]
+        let h = HEADING
+        if !r.heading {
+            h = 6.0 + p.texts[r.entry] + 6.0 + small + 6.0 + 1.0
+            if p.editing is .Some(e) && e == r.entry { h = 6.0 + editor_height(p, wide) + 6.0 + 22.0 + 6.0 + 1.0 }
+        }
+        p.rows[i].y = y
+        p.rows[i].h = h
+        y += h
+    }
+}
+
+priv fn title(p: Page, i: u64) -> str needs { macwispr.ui.Screen } {
+    let today = macwispr.recorder.Local.day(macwispr.host.Host.unix_time())
+    if p.days[i] == today { return "Today" }
+    if p.days[i] == today - 1 { return "Yesterday" }
+    macwispr.recorder.date(macwispr.recorder.DAY, macwispr.history.unix(p.entries[i].timestamp))
+}
+
+/// Something to say in the middle of an empty page.
+priv fn nothing(f: macwispr.ui.Frame, icon: str, title: str, about: str) needs { macwispr.paint.Paint } {
+    let mid = f.w / 2.0
+    let y = f.h / 2.0 - 60.0
+    macwispr.ui.symbol(icon, mid, y, 40.0, 0, macwispr.paint.SECONDARY)
+    macwispr.ui.text_center(title, mid, y + 36.0, 22.0, macwispr.paint.BOLD, macwispr.paint.PRIMARY)
+    macwispr.ui.text_center(about, mid, y + 70.0, 13.0, 0, macwispr.paint.SECONDARY)
+}
+
+pub fn draw(mut p: Page, mut a: macwispr.app.App, f: macwispr.ui.Frame) -> f64 needs { macwispr.ui.Screen, std.sys.Fs } {
+    if p.seen != a.dictations { reload(mut p, a) }
+    let wide = f.w - 2.0 * SIDE - TIME - BUTTONS
+    if p.stale { choose(mut p) }
+    if p.stale || p.width != wide { place(mut p, wide) }
+    p.stale = false
+    if p.entries.is_empty() {
+        nothing(f, "waveform", "No history yet", "Hold ${macwispr.settings.spoken(a.settings.dictation)} and speak. Your dictations appear here.")
+        return f.h
+    }
+    if p.rows.is_empty() {
+        nothing(f, "magnifyingglass", "No Results for “${p.query.trim()}”", "Check the spelling or try a new search.")
+        return f.h
+    }
+    point(mut p, f.hover)
+    // Only what can be seen, and a little more for fast scrolling. Rows that turn out shorter bring new ones into sight.
+    for _ in 0..4u64 { if measure(mut p, f.top - 300.0, f.top + f.h + 300.0) { place(mut p, wide) } else { break } }
+    let i = first(p, f.top - 300.0)
+    while i < p.rows.len() && p.rows[i].y < f.top + f.h + 300.0 {
+        let r = p.rows[i]
+        if r.heading {
+            let _ = macwispr.ui.text_mid(title(p, r.entry), SIDE, r.y + 20.0, 12.0, macwispr.paint.SEMIBOLD, macwispr.paint.SECONDARY)
+            macwispr.ui.text_right("${macwispr.recorder.number(r.words)} words", f.w - SIDE, r.y + 20.0, 12.0, macwispr.paint.SEMIBOLD + macwispr.paint.TABULAR, macwispr.paint.TERTIARY)
+        } else {
+            entry(p, r, wide, f)
+            if i + 1 < p.rows.len() && !p.rows[i + 1].heading { macwispr.paint.Paint.fill(SIDE, r.y + r.h - 1.0, f.w - 2.0 * SIDE, 1.0, 0.0, 0.0, macwispr.paint.PRIMARY, 0.06) }
+        }
+        i += 1
+    }
+    let last = p.rows[p.rows.len() - 1]
+    last.y + last.h + 16.0
+}
+
+/// The buttons appear for the row under the pointer. Leaving a button for the row's text is not reported as entering the row again.
+priv fn point(mut p: Page, hover: u32) {
+    if hover == p.hover { return }
+    if hover >= ROWS { p.over = .Some(((hover - ROWS) / 8).to_u64()) }
+    else { if p.hover >= ROWS && (p.hover - ROWS) % 8 == 0 { p.over = .None } }
+    p.hover = hover
+}
+
+priv fn entry(p: Page, r: Row, wide: f64, f: macwispr.ui.Frame) needs { macwispr.ui.Screen } {
+    let e = p.entries[r.entry]
+    let id = ROWS + r.entry.to_u32() * 8
+    let x = SIDE + TIME
+    let y = r.y + 6.0
+    let line = macwispr.ui.height(13.0, 0)
+    let _ = macwispr.ui.text_mid(macwispr.recorder.date(macwispr.recorder.TIME, macwispr.history.unix(e.timestamp)), SIDE, y + line / 2.0, 11.0, macwispr.paint.MEDIUM + macwispr.paint.TABULAR, macwispr.paint.TERTIARY)
+    if p.editing is .Some(n) && n == r.entry {
+        let h = editor_height(p, wide)
+        macwispr.paint.Paint.fill(x, y, wide + BUTTONS, h, 6.0, 6.0, macwispr.paint.PRIMARY, 0.04)
+        macwispr.ui.Ui.field(EDITOR, x + 6.0, y + 6.0, wide + BUTTONS - 12.0, h - 12.0, std.bytes.of_str(p.draft), std.bytes.of_str(""), std.bytes.of_str("Text of this dictation"), macwispr.ui.EDITOR + macwispr.ui.FOCUS)
+        let mid = y + h + 6.0 + 11.0
+        let kind = macwispr.ui.SMALL + macwispr.ui.RETURN + macwispr.ui.COMMAND
+        let right = x + wide + BUTTONS
+        macwispr.ui.Ui.button(SAVE, right, mid, 0.0, std.bytes.of_str("Save"), std.bytes.of_str("Save (⌘↩)"), kind + macwispr.ui.RIGHT)
+        macwispr.ui.Ui.button(CANCEL, right - macwispr.ui.Ui.button_width(std.bytes.of_str("Save"), kind) - 8.0, mid, 0.0, std.bytes.of_str("Cancel"), std.bytes.of_str("Cancel"), macwispr.ui.SMALL + macwispr.ui.ESCAPE + macwispr.ui.RIGHT)
+        return
+    }
+    macwispr.paint.Paint.hit(id, SIDE - 8.0, r.y, f.w - 2.0 * SIDE + 16.0, r.h - 1.0, std.bytes.of_str("Dictation\t\tCopy\nEdit\n-\nDelete…"))
+    let h = p.texts[r.entry]
+    // AppKit leaves out the last line when the space below it does not fit too.
+    macwispr.ui.Ui.label(id + TEXT, x, y, wide, h + 12.0, std.bytes.of_str(e.text), 13.0, 0, 0, GAP)
+    let tenths = (e.duration * 10.0).round().to_u64()
+    let _ = macwispr.ui.text("${e.wordCount} words · ${tenths / 10}.${tenths % 10}s", x, y + h + 6.0, 11.0, 0, macwispr.paint.TERTIARY)
+    if p.over is .Some(n) && n == r.entry {
+        let names: [str; 3] = ["Copy", "Edit", "Delete"]
+        let icons: [str; 3] = ["doc.on.doc", "pencil", "trash"]
+        for k in 0..3u64 {
+            let bx = f.w - SIDE - 76.0 + k.to_f64() * 26.0
+            let me = id + 1 + k.to_u32()
+            if f.hover == me { macwispr.paint.Paint.fill(bx, y - 3.0, 24.0, 22.0, 5.0, 5.0, macwispr.paint.PRIMARY, if f.down { 0.12 } else { 0.06 }) }
+            macwispr.ui.symbol(icons[k], bx + 12.0, y + 8.0, 12.0, 0, macwispr.paint.SECONDARY)
+            macwispr.paint.Paint.hit(me, bx, y - 3.0, 24.0, 22.0, std.bytes.of_str("${names[k]}\t${names[k]}"))
+        }
+    }
+}
+
+priv fn act(mut p: Page, i: u64, what: u32) needs { macwispr.ui.Screen } {
+    if i >= p.entries.len() { return }
+    if what == COPY { macwispr.host.Host.copy(std.bytes.of_str(p.entries[i].text), 0) }
+    if what == EDIT {
+        p.draft = p.entries[i].text.clone()
+        p.editing = .Some(i)
+        p.stale = true
+    }
+    if what == REMOVE {
+        p.doomed = p.entries[i].id.clone()
+        macwispr.ui.Ui.ask(DELETE, std.bytes.of_str("Delete this dictation?"), std.bytes.of_str("Its words also leave your stats. This cannot be undone."), std.bytes.of_str("Delete"))
+    }
+}
+
+/// Replaces the file with what `change` makes of it. A file that cannot be read, or in which the dictation is not found, stays as it is.
+priv fn rewrite(mut p: Page, mut a: macwispr.app.App, new: Option<str>) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if new is .Some(file) && macwispr.host.Host.write(std.bytes.of_str(a.history_path()), std.bytes.of_str(file)) == 0 { a.want(.HistoryChanged) }
+    reload(mut p, a)
+}
+
+pub fn on_hit(mut p: Page, mut a: macwispr.app.App, id: u32) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id >= ROWS { act(mut p, ((id - ROWS) / 8).to_u64(), (id - ROWS) % 8); return }
+    if id == CANCEL { p.editing = .None; p.stale = true }
+    if id == DELETE && !p.doomed.is_empty() {
+        let file = std.sys.Fs.read_text(a.history_path()) ?? ""
+        let new = macwispr.history.remove(file, p.doomed)
+        p.doomed = ""
+        rewrite(mut p, mut a, new)
+    }
+    if id == SAVE && p.editing is .Some(i) {
+        let e = p.entries[i].clone()
+        p.editing = .None
+        p.stale = true
+        if p.draft.trim() == e.text { return }
+        let file = std.sys.Fs.read_text(a.history_path()) ?? ""
+        let new = macwispr.history.correct(file, e.id, p.draft)
+        rewrite(mut p, mut a, new)
+    }
+}
+
+/// The context menu of a row: Copy, Edit, a line, Delete.
+pub fn on_value(mut p: Page, mut _a: macwispr.app.App, id: u32, value: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id < ROWS { return }
+    let what = match value { "0" => COPY, "1" => EDIT, "3" => REMOVE, _ => 0 }
+    act(mut p, ((id - ROWS) / 8).to_u64(), what)
+}
+
+pub fn on_text(mut p: Page, mut _a: macwispr.app.App, id: u32, text: str) needs { macwispr.ui.Screen, std.sys.Fs } {
+    if id == SEARCH { p.query = text.clone(); p.editing = .None; p.stale = true; macwispr.ui.Ui.page_top() }
+    if id == EDITOR { p.draft = text.clone(); p.stale = true }
+}
 
 pub fn on_scroll(mut _p: Page, mut _a: macwispr.app.App, _top: f64) needs { macwispr.ui.Screen, std.sys.Fs } {}
 

@@ -160,7 +160,7 @@ priv fn panel(a: Vec<str>) needs { std.sys.Fs, std.sys.Env, macwispr.ui.Screen }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let a = std.os.args()
-    provide { macwispr.hud.Drawing, macwispr.ui.Ui, macwispr.host.Host } {
+    provide { macwispr.hud.Drawing, macwispr.ui.Ui, macwispr.host.Host, macwispr.recorder.Local, macwispr.recorder.Sound } {
         if a.len() == 6 && a[0] == "page" { page(a); return 0 }
         if a.len() == 3 && a[0] == "panel" { panel(a); return 0 }
         if a.len() == 5 && a[0] == "hud" { hud(a)?; return 0 }

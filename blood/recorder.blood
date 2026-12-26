@@ -12,6 +12,7 @@ pub extern service Sound {
     fn gaps(source: u32, mut out: [u8]) -> i64 = "mw_meeting_gaps"
     fn transcribe(folder: [u8], source: u32) = "mw_meeting_transcribe"
     fn save(folder: [u8]) = "mw_meeting_export"
+    fn cancel() = "mw_meeting_cancel"
     fn play_open(path: [u8]) -> f64 = "mw_player_open"
     fn play_toggle() = "mw_player_toggle"
     fn playing() -> u32 = "mw_player_playing"
@@ -280,6 +281,7 @@ priv fn end(mut m: macwispr.meeting.Meta) needs { Local } {
 
 /// The app is about to quit: the sound files are finished, and the meeting can be transcribed next time.
 pub fn quit(mut r: Recorder) needs { Sound, Local } {
+    Sound.cancel()
     let .Some(m) = std.mem.take(mut r.current) else { return }
     let _ = Sound.close()
     end(mut m)

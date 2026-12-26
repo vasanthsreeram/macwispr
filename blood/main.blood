@@ -547,7 +547,7 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwisp
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let support = "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Application Support"
-    provide { macwispr.host.Host, macwispr.ui.Ui, macwispr.hud.Drawing } {
+    provide { macwispr.host.Host, macwispr.ui.Ui, macwispr.hud.Drawing, macwispr.recorder.Local, macwispr.recorder.Sound } {
         macwispr.host.Host.start()
         macwispr.host.Host.bar_start()
         macwispr.ui.Ui.window_prepare()
@@ -567,6 +567,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         s.model = std.sys.Env.var("MACWISPR_COHERE_MODEL") ?? (if macwispr.host.Host.model_there(std.bytes.of_str(shared)) == 1 { shared } else { s.own_model.clone() })
         s.model_given = std.sys.Env.var("MACWISPR_COHERE_MODEL").is_some()
         s.app.folder = move folder
+        macwispr.meetings.launch(mut s.window.meetings, s.app)
         shortcuts(mut s)
         refresh(mut s)
         list_mics(mut s)
