@@ -125,11 +125,12 @@ int main(int argc, char **argv) {
         check(mw_update_pick([@"<html>login</html" dataUsingEncoding:NSUTF8StringEncoding], @"1.4.0", @"15.0") == nil, @"a page that is no feed is ignored");
         if (argc > 2) {
             MWUpdate *real = mw_update_pick([NSData dataWithContentsOfFile:@(argv[2])], @"1.3.0", @"15.0");
-            check([real.version isEqual:@"1.4.0"] && real.signature.length == 64, @"the live feed is understood");
+            if (real) printf("the live feed offers %s\n", real.version.UTF8String);
+            check(real && mw_version_order(real.version, @"1.5.1") >= 0 && real.signature.length == 64, @"the live feed is understood");
             NSString *why = nil;
             NSURL *app = argc < 5 ? nil : mw_update_unpack([NSData dataWithContentsOfFile:@(argv[3])], real, @(argv[4]), @"com.vasanthsreeram.macwispr", @"1.3.0",
                 [@"identifier \"com.vasanthsreeram.macwispr\" and " stringByAppendingString:team], empty(), &why);
-            if (argc >= 5) { check(app != nil, @"the released 1.4.0 passes every check"); if (why) puts(why.UTF8String); }
+            if (argc >= 5) { check(app != nil, @"the released version passes every check"); if (why) puts(why.UTF8String); }
         }
         printf("%d of %d passed\n", g_count - g_failed, g_count);
     }
