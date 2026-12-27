@@ -120,11 +120,6 @@ int64_t mw_next_event(uint32_t *kind, double *value, uint8_t *out, uint64_t cap)
     if (g_ev_count == 0) atomic_store(&g_wake_posted, false);
     os_unfair_lock_unlock(&g_ev_lock);
 
-    if (ev.kind == EV_QUIT) {
-        mw_transcribe_shutdown();
-        mw_audio_shutdown();
-    }
-
     *kind = ev.kind;
     *value = ev.value;
     size_t used = ev.len < (size_t)cap ? ev.len : (size_t)cap;
@@ -169,6 +164,12 @@ extern void mw_caret_prepare(void);
 extern void mw_caret_undo(void);
 static void ensure_hud_panel(void);
 void mw_host_rehearse_if_fake(void);
+
+// The last call: the microphone and the engine stop.
+void mw_stop(void) {
+    mw_transcribe_shutdown();
+    mw_audio_shutdown();
+}
 
 // The updater has put the new version in place.
 void mw_quit_soon(void) { post_utf8(EV_QUIT, NULL, 0, 0); }

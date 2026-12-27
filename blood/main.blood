@@ -32,7 +32,10 @@ struct State {
     /// When the island shrinks back, and when the window goes away.
     close_at: Option<f64> = .None
     hide_at: Option<f64> = .None
-    quit: bool = false
+    /// The user quit: until when the last dictation may still be written.
+    leave_by: Option<f64> = .None
+    /// Until when the other app may still be taking the text, and the clipboard is not yet the user's again.
+    handing: f64 = 0.0
     app: macwispr.app.App
     window: macwispr.window.Window
     panel: macwispr.panel.Panel
@@ -162,7 +165,7 @@ priv fn save(s: State, text: str, words: u64, seconds: f64) needs { macwispr.hos
 }
 
 /// Brings the text to the app the user is in.
-priv fn insert(s: State, text: str) -> macwispr.dictation.Action needs { macwispr.host.Host } {
+priv fn insert(mut s: State, text: str) -> macwispr.dictation.Action needs { macwispr.host.Host } {
     let can = macwispr.host.Host.typing()
     let field = can >= 2
     let mode = macwispr.dictation.mode(s.app.settings.insertion)
@@ -173,11 +176,13 @@ priv fn insert(s: State, text: str) -> macwispr.dictation.Action needs { macwisp
     }
     if action == .Paste { macwispr.host.Host.paste() }
     if action == .Type { macwispr.host.Host.type_out(bytes) }
+    // Typing takes 5 ms a letter; the clipboard comes back after 0.8 s.
+    s.handing = macwispr.host.Host.clock() + 1.0 + (if action == .Type { text.len().to_f64() * 0.007 } else { 0.0 })
     action
 }
 
 priv fn begin(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
-    if s.phase == .Recording { return }
+    if s.phase == .Recording || s.leave_by.is_some() { return }
     // Its text is already typed; only the way to the cursor is cut short.
     s.landing = .None
     s.asked = false
@@ -251,7 +256,7 @@ priv fn on_hit(mut s: State, id: u32, now: f64) needs { macwispr.ui.Screen, macw
         31 => { macwispr.window.show(mut s.window, mut s.app, .About); return }
         32 => { macwispr.host.Host.update_check(); return }
         33 => { macwispr.window.show(mut s.window, mut s.app, .Configuration); return }
-        34 => { s.quit = true; return }
+        34 => { leave(mut s, now); return }
         // The app was opened again, or its Dock icon clicked.
         35 => { if !s.window.open { macwispr.window.show(mut s.window, mut s.app, .Home) } else { macwispr.ui.Ui.window_show() }; return }
         _ => {}
@@ -290,13 +295,26 @@ priv fn stop(mut s: State, now: f64) needs { macwispr.host.Host } {
     s.hud.timer = ""
 }
 
+/// The user quit, or an update is in place. What was said is written first.
+priv fn leave(mut s: State, now: f64) needs { macwispr.host.Host } {
+    if s.leave_by.is_some() { return }
+    s.leave_by = .Some(now + 60.0)
+    if s.phase == .Recording { stop(mut s, now) }
+}
+
+/// Nothing is lost any more by ending now.
+priv fn may_end(s: State, now: f64) -> bool {
+    let .Some(by) = s.leave_by else { return false }
+    now >= by || (s.writing.is_empty() && now >= s.handing)
+}
+
 priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing, std.sys.Fs } {
     let seconds = s.writing.remove(0) ?? s.seconds
     let text = macwispr.dictation.tidy(raw, s.app.settings.capitalize)
     if s.phase == .Recording || !s.writing.is_empty() { earlier(mut s, text, seconds, now); return }
     if text.is_empty() { failed(mut s, macwispr.notice.nothing_heard(), now); return }
     s.app.last_text = text.clone()
-    let action = insert(s, text)
+    let action = insert(mut s, text)
     let words = macwispr.history.words(text)
     if action is .NeedsAccess | .PasswordField {
         failed(mut s, if action == .NeedsAccess { macwispr.notice.needs_accessibility() } else { macwispr.notice.password_field() }, now)
@@ -314,7 +332,7 @@ priv fn finish(mut s: State, raw: str, ms: f64, now: f64) needs { macwispr.host.
 priv fn earlier(mut s: State, text: str, seconds: f64, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing, std.sys.Fs } {
     if text.is_empty() { return }
     s.app.last_text = text.clone()
-    let action = insert(s, text)
+    let action = insert(mut s, text)
     if action == .NeedsAccess { show_notice(mut s, macwispr.notice.needs_accessibility(), now) }
     if action == .PasswordField { show_notice(mut s, macwispr.notice.password_field(), now) }
     save(s, text, macwispr.history.words(text), seconds)
@@ -362,7 +380,7 @@ priv fn copy_details(details: str) needs { macwispr.host.Host } {
 /// Puts the last text in once more, into the app that was in front before.
 priv fn paste_last(mut s: State, now: f64) needs { macwispr.host.Host, macwispr.hud.Drawing } {
     if s.app.last_text.is_empty() { return }
-    let action = insert(s, s.app.last_text.clone())
+    let action = insert(mut s, s.app.last_text.clone())
     if action == .NeedsAccess { failed(mut s, macwispr.notice.needs_accessibility(), now) }
     if action == .PasswordField { failed(mut s, macwispr.notice.password_field(), now) }
 }
@@ -464,7 +482,7 @@ priv fn wants(mut s: State, now: f64) needs { macwispr.ui.Screen, macwispr.hud.D
             // The panel had the keyboard; the app before it needs a moment to come back.
             .PasteLast => { macwispr.host.Host.panel_back(); s.paste_at = .Some(now + 0.25) }
             .ToggleMeeting => macwispr.window.toggle_meeting(mut s.window, mut s.app)
-            .Quit => s.quit = true
+            .Quit => leave(mut s, now)
         }
     }
 }
@@ -507,6 +525,7 @@ priv fn wait_for(s: State, now: f64) -> f64 {
     }
     if s.said.is_some() { next = std.f64.min(next, s.said_until) }
     if s.paste_at is .Some(t) { next = std.f64.min(next, t) }
+    if s.leave_by is .Some(t) { next = std.f64.min(next, if s.writing.is_empty() { s.handing } else { t }) }
     // Clocks, and permissions that change in System Settings.
     if s.window.open || s.panel.open || s.app.meeting || s.phase == .Recording { next = std.f64.min(next, s.next_tick) }
     if next > 1.0e17 { -1.0 } else { std.f64.max(0.0, next - now) }
@@ -551,7 +570,7 @@ priv fn on_event(mut s: State, kind: u32, value: f64, text: str) needs { macwisp
         }
         // Something about the permissions was decided.
         4 => refresh(mut s)
-        5 => s.quit = true
+        5 => leave(mut s, now)
         6 => if s.phase == .Loading { s.phase = .Ready; s.app.model = .Ready; s.stale = true }
         7 => {
             s.phase = .Broken
@@ -640,7 +659,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         if !quiet && (!s.app.settings.set_up || s.app.settings.changed || s.app.model == .Missing) { s.app.want(.ShowSetup) }
         let buffer = Vec.filled<u8>(262144, 0)
         settle(mut s, macwispr.host.Host.clock())
-        while !s.quit {
+        while !may_end(s, macwispr.host.Host.clock()) {
             macwispr.host.Host.wait(wait_for(s, macwispr.host.Host.clock()))
             let drawn = false
             let said = false
@@ -660,6 +679,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         }
         macwispr.window.quitting(mut s.window, mut s.app)
         macwispr.host.Host.caret_undo()
+        macwispr.host.Host.stop()
     }
     0
 }

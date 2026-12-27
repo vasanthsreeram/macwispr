@@ -12,7 +12,7 @@ ROOT="$(cd .. && pwd)"
 OUT="${OUT:-$ROOT/dist}"
 MODE="${1:-preview}"
 if [[ "$MODE" == release ]]; then
-  VERSION="${VERSION:-1.5.0}" NAME="MacWispr" ID="com.vasanthsreeram.macwispr"
+  VERSION="${VERSION:-1.5.1}" NAME="MacWispr" ID="com.vasanthsreeram.macwispr"
   [[ "${MACWISPR_SIGN_IDENTITY:--}" != "-" ]] || { echo "A release needs MACWISPR_SIGN_IDENTITY (docs/context/SIGNING.md)." >&2; exit 1; }
 else
   VERSION="${VERSION:-0.5.0}" NAME="MacWispr Blood" ID="com.vasanthsreeram.macwispr.blood"

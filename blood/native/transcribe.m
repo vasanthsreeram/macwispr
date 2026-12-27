@@ -270,10 +270,48 @@ static NSString *stitch_append_ns(NSString *committed, NSString *incoming) {
         }
         if (match) { overlap = k; break; }
     }
+    // The cut can go through a word: up to two words at the end of the old text and at the start of the new one
+    // may be wrong. The other side heard them whole, so they give way when at least two words between them agree.
+    if (overlap < 3) {
+        NSUInteger best = overlap, tail = 0, head = 0;
+        for (NSUInteger a = 0; a <= 2; a++) {
+            for (NSUInteger b = 0; b <= 2; b++) {
+                if (a + b == 0) continue;
+                for (NSUInteger k = maxOverlap - MIN(maxOverlap, MAX(a, b)); k >= 2 && k > best; k--) {
+                    bool match = true;
+                    for (NSUInteger j = 0; j < k && match; j++) match = [baseKeys[maxOverlap - a - k + j] isEqualToString:nextKeys[b + j]];
+                    if (match) { best = k; tail = a; head = b; }
+                }
+            }
+        }
+        if (best > overlap) {
+            overlap = head + best;
+            if (overlap == nextWords.count) return base;
+            if (tail) base = [[baseWords subarrayWithRange:NSMakeRange(0, baseWords.count - tail)] componentsJoinedByString:@" "];
+        }
+    }
     if (overlap == nextWords.count) return base;
     NSArray<NSString *> *rest = [nextWords subarrayWithRange:NSMakeRange(overlap, nextWords.count - overlap)];
     if (rest.count == 0) return base;
     return [NSString stringWithFormat:@"%@ %@", base, [rest componentsJoinedByString:@" "]];
+}
+
+// Where a part of a long dictation ends: in the middle of the longest pause of its last 8 s. 0: there is no pause of 0.24 s.
+size_t mw_pause_cut(const float *samples, size_t count) {
+    size_t n = count / MW_MEETING_FRAME_SAMPLES;
+    float *level = n ? malloc(n * sizeof(float)) : NULL;
+    if (!level) return 0;
+    mw_meeting_frame_levels(samples, count, level);
+    float limit = meeting_noise_floor(level, n) + 9.0f;
+    limit = limit < -50.0f ? -50.0f : limit > -35.0f ? -35.0f : limit;
+    size_t from = n - MIN(n, (size_t)(MW_MEETING_CUT_SEARCH_SAMPLES / MW_MEETING_FRAME_SAMPLES));
+    size_t run = 0, longest = 7, cut = 0;
+    for (size_t f = from; f < n; f++) {
+        run = level[f] <= limit ? run + 1 : 0;
+        if (run > longest) { longest = run; cut = (f + 1 - run / 2) * MW_MEETING_FRAME_SAMPLES; }
+    }
+    free(level);
+    return cut;
 }
 
 char *mw_stitch_join(const char *const *parts, size_t count) {
@@ -773,7 +811,7 @@ void mw_transcribe_partial_buf(float *pcm, size_t count, uint64_t take) {
     });
 }
 
-// Dictation final path: keeps overlapping 30 s / 2 s windows and one stitched text.
+// Dictation final path: parts of up to 30 s that end at a pause, or overlap by 2 s where nobody paused, as one text.
 void mw_transcribe_final_ring(MWSampleRing *ring, uint64_t take) {
     if (!ring) return;
     mw_transcribe_init();
@@ -791,23 +829,30 @@ void mw_transcribe_final_ring(MWSampleRing *ring, uint64_t take) {
             NSString *error = nil;
 
             if (total >= kMinSpeechSamples) {
-                size_t n_win = mw_plan_windows(total, MW_CHUNK_WINDOW_SAMPLES, MW_CHUNK_OVERLAP_SAMPLES, NULL, 0);
-                MWChunkWindow *wins = n_win ? calloc(n_win, sizeof(MWChunkWindow)) : NULL;
                 size_t buf_cap = total < MW_CHUNK_WINDOW_SAMPLES ? total : MW_CHUNK_WINDOW_SAMPLES;
                 float *chunk = buf_cap ? malloc(buf_cap * sizeof(float)) : NULL;
 
-                if (!wins || !chunk) {
+                if (!chunk) {
                     error = @"out of memory";
                 } else if (!open_model_on_engine_q()) {
                     error = @(cohere_asr_last_error());
                 } else {
-                    mw_plan_windows(total, MW_CHUNK_WINDOW_SAMPLES, MW_CHUNK_OVERLAP_SAMPLES, wins, n_win);
                     CohereAsrOptions options = {kLanguage, "clean", 1};
                     cohere_asr_set_cancel_flag(g_model, NULL);
-                    for (size_t wi = 0; wi < n_win; wi++) {
+                    bool overlaps = false; // this part begins with the last 2 s of the one before
+                    for (size_t start = 0, next = 0; start < total; start = next) {
                         if (mw_audio_is_take_cancelled(take) || atomic_load(&g_shutting_down)) break;
-                        size_t want = wins[wi].end - wins[wi].start;
-                        size_t got = mw_ring_read_range(ring, wins[wi].start, want, chunk);
+                        size_t want = MIN(total - start, (size_t)MW_CHUNK_WINDOW_SAMPLES);
+                        size_t got = mw_ring_read_range(ring, start, want, chunk);
+                        bool overlapped = overlaps;
+                        overlaps = false;
+                        next = total;
+                        if (start + want < total) {
+                            size_t cut = got == want ? mw_pause_cut(chunk, got) : 0;
+                            if (cut) got = cut;
+                            else overlaps = true;
+                            next = start + (cut ? cut : want - MW_CHUNK_OVERLAP_SAMPLES);
+                        }
                         if (!has_speech(chunk, got)) continue;
                         char *out = NULL;
                         int trc = cohere_asr_transcribe(g_model, chunk, got, &options, &out);
@@ -818,13 +863,13 @@ void mw_transcribe_final_ring(MWSampleRing *ring, uint64_t take) {
                         }
                         if (out) {
                             NSString *piece = [NSString stringWithUTF8String:out] ?: @"";
-                            acc = (n_win == 1) ? piece : stitch_append_ns(acc, piece);
+                            if (overlapped) acc = stitch_append_ns(acc, piece);
+                            else if (piece.length) acc = acc.length ? [NSString stringWithFormat:@"%@ %@", acc, [piece stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]] : piece;
                         }
                         cohere_asr_free_text(out);
                     }
                 }
                 free(chunk);
-                free(wins);
             }
 
             mw_ring_release(ring);

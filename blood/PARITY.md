@@ -20,7 +20,7 @@ What was tried on the joined version, and what was not. The tables further down 
 |---|---|
 | Unit tests: Blood 40, updater attacks 20, 1.4's Swift core 145 | All pass |
 | Speech engine, 100 clips told that they are English, one pass and with live words | Same text as the earlier library on all 100, 1.33 % word errors. Also on an M3 Ultra with macOS 15.6 |
-| Dictation with a sound file: Island, Classic, Mini, None; 45 s and 111 s; cancel; pressed again at once; animation on, Off, Reduce Motion | Works. When a recording is longer than 30 s, a few words can come twice where two parts meet; 1.4 joins them by the same rule |
+| Dictation with a sound file: Island, Classic, Mini, None; 45 s and 111 s; cancel; pressed again at once; animation on, Off, Reduce Motion | Works. Longer than 30 s: see 1.5.1 below |
 | `history.json`: 36 edits and deletions in three spellings of the file | Every other entry keeps its exact bytes |
 | Model download from a local server: whole, stopped and continued, cut off, one wrong byte, server that starts over | Works. A file with a wrong byte is never used |
 | Meetings with sound files: record, transcribe, echo, retry, quit and crash while recording; one hour: 13 s, 142 MB, also with dictations in between | Works |
@@ -32,6 +32,15 @@ What was tried on the joined version, and what was not. The tables further down 
 
 Not shown because they would do nothing: usage data, the leaderboard, saving audio for debugging (`UNFINISHED` in `app.blood`).
 Whoever is on the public leaderboard stays there; this version cannot take the row away.
+
+## Fixed in 1.5.1 (27 Dec 2026)
+
+* **Words written twice after 30 s.** Parts overlapped by 2 s and were joined only when the overlap was the same word for word, so one word cut in
+  two kept all of it twice. A part now ends in a pause of its last 8 s, without overlap. Without a pause it overlaps, and up to two wrong words at the
+  seam no longer keep the rest from matching. 16 recordings of 80 to 110 s (LibriSpeech, half of them with the pauses taken out), 12 starting points
+  each: doubled words in 64 of 189 texts before, in none of 191 now. Word errors 2.49 % to 2.53 % with pauses, 3.96 % to 2.58 % without.
+* **Text lost when quitting right after a dictation.** Quitting stopped the engine at once. The app now writes and hands over the text first (at most
+  60 s), also when it is quit while recording or to put an update in place.
 
 ## Recording window
 

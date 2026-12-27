@@ -113,8 +113,12 @@ size_t mw_meeting_regions(const float *levels,
                           MWChunkWindow *out,
                           size_t cap);
 
-// Exact port of TranscriptStitch.join over `count` UTF-8 strings. Returns malloc'd UTF-8 string.
+// Joins texts of overlapping parts: TranscriptStitch.join, and a word cut in two at the seam does not keep the rest from
+// matching. Returns malloc'd UTF-8 string.
 char *mw_stitch_join(const char *const *parts, size_t count);
+
+// Where to end a part of a long dictation: the middle of a pause in its last 8 s, or 0.
+size_t mw_pause_cut(const float *samples, size_t count);
 
 // ---- Internal lifecycle & dictation hooks (called by host.m / audio.m) -------
 

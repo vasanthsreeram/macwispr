@@ -4,6 +4,7 @@ namespace macwispr.host
 
 pub extern service Host {
     fn start() = "mw_start"
+    fn stop() = "mw_stop"
     fn wait(seconds: f64) = "mw_wait"
     fn next_event(mut kind: u32, mut value: f64, mut out: [u8]) -> i64 = "mw_next_event"
     fn load(dir: [u8]) = "mw_load"

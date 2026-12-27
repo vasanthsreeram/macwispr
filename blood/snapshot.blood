@@ -127,7 +127,7 @@ priv fn pretend() -> macwispr.app.App needs { std.sys.Env, macwispr.host.Host } 
     a.microphone = true
     a.accessibility = true
     a.shortcut = true
-    a.version = "1.5.0"
+    a.version = "1.5.1"
     a.default_mic = "MacBook Air Microphone"
     a.mics = [macwispr.app.Mic { uid: "one", name: "MacBook Air Microphone" }, macwispr.app.Mic { uid: "two", name: "Studio Display Microphone" }]
     a.folder = std.sys.Env.var("MACWISPR_DATA_DIR") ?? "/nonexistent"

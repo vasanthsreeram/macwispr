@@ -17,6 +17,29 @@
     <language>en</language>
 
     <item>
+      <title>MacWispr 1.5.1</title>
+      <link>https://github.com/vasanthsreeram/macwispr/releases/tag/v1.5.1</link>
+      <sparkle:version>1.5.1</sparkle:version>
+      <sparkle:shortVersionString>1.5.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 27 Dec 2026 02:32:33 -0000</pubDate>
+      <description><![CDATA[
+        <h2>MacWispr 1.5.1</h2>
+<ul>
+  <li><strong>No more doubled words</strong> in dictations longer than 30 seconds.</li>
+  <li><strong>Nothing is lost when you quit</strong> right after a dictation: the text is written first.</li>
+</ul>
+<p><strong>Coming from 1.4.0?</strong> This is a new, much smaller and faster app. It writes English only; for another language, stay on 1.4.0. Your history, meetings, settings and shortcut stay. MacWispr asks before it downloads its speech model (473 MB), if you do not have it yet. The actions for Apple's Shortcuts app are not in it. <a href="https://github.com/vasanthsreeram/macwispr/releases/tag/v1.5.0">All changes</a></p>
+      ]]></description>
+      <enclosure
+        url="https://github.com/vasanthsreeram/macwispr/releases/download/v1.5.1/MacWispr-1.5.1-macos-arm64.zip"
+        length="1202360"
+        type="application/octet-stream"
+        sparkle:edSignature="H59Bbj1AKRJUz0lJs0fgDC42isSy3SJb0jeHUokzhIdaq/VE+8OpfCLEwrANAbNX+2IZ6+pQPOKsEkYU5x/1Cg=="
+      />
+    </item>
+
+    <item>
       <title>MacWispr 1.5.0</title>
       <link>https://github.com/vasanthsreeram/macwispr/releases/tag/v1.5.0</link>
       <sparkle:version>1.5.0</sparkle:version>

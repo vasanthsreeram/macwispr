@@ -7,7 +7,7 @@
 <p align="center">
   <strong>Voice dictation for macOS</strong><br/>
   Hold a shortcut, speak, let go. Speech recognition runs on your Mac, and your voice never leaves it.<br/>
-  Version 1.5.0 writes <strong>English</strong> and needs <strong>macOS 15</strong> or later.<br/>
+  Version 1.5 writes <strong>English</strong> and needs <strong>macOS 15</strong> or later.<br/>
   A free, open-source alternative to Wispr Flow.
 </p>
 
@@ -35,13 +35,13 @@ microphone permissions and preview limitations.
 
 ### macOS
 
-1. Download **[MacWispr-macos-arm64.dmg](https://github.com/vasanthsreeram/macwispr/releases/latest/download/MacWispr-macos-arm64.dmg)** (1.5.0, about 1.3 MB)
+1. Download **[MacWispr-macos-arm64.dmg](https://github.com/vasanthsreeram/macwispr/releases/latest/download/MacWispr-macos-arm64.dmg)** (1.5.1, about 1.3 MB)
 2. Open it and drag **MacWispr** into **Applications**
 3. Open MacWispr and follow the checklist: **Microphone**, **Accessibility**, and the speech model (one download of 473 MB, after you say yes)
 4. Hold **⌥Space**, speak, let go
 
 **This version writes English.** For another language, use [MacWispr 1.4.0](https://github.com/vasanthsreeram/macwispr/releases/tag/v1.4.0).
-What changed: [release notes](docs/context/RELEASE_1.5.0.md).
+What changed: [release notes](docs/context/RELEASE_1.5.1.md).
 
 ### Build from source
 
